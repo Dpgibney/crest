@@ -757,7 +757,7 @@ contains  !> MODULE PROCEDURES START HERE
         call random_seed(size=n)
         allocate (iseed(n),source=1)
         call random_seed(put=iseed)
-      else
+      else if (.not.env_seeded_rng()) then
         call random_seed()
       end if
       eperat = Ekin/(3.0_wp*float(mol%nat))
@@ -1210,4 +1210,39 @@ contains  !> MODULE PROCEDURES START HERE
   end subroutine md_defaults_fallback
 !========================================================================================!
 !========================================================================================!
+!========================================================================================!
+
+  logical function env_seeded_rng() result(seeded)
+!*******************************************************************
+!* If the environment variable CREST_SEED holds an integer, reseed
+!* the random number generator of the calling thread from it and a
+!* running count of MD initializations, and return .true.; otherwise
+!* leave the generator alone and return .false.
+!* With one thread this makes runs reproducible (e.g. for checking
+!* that a code change leaves results unchanged). With several threads
+!* the count follows the order in which MDs start, which may vary.
+!*******************************************************************
+    implicit none
+    character(len=64) :: val
+    integer :: stat,base,n,i,cnt
+    integer,allocatable :: iseed(:)
+    integer,save :: counter = 0
+    seeded = .false.
+    call get_environment_variable('CREST_SEED',val,status=stat)
+    if (stat /= 0 .or. len_trim(val) == 0) return
+    read (val,*,iostat=stat) base
+    if (stat /= 0) return
+    !$omp critical (crest_seed_counter)
+    counter = counter+1
+    cnt = counter
+    !$omp end critical (crest_seed_counter)
+    call random_seed(size=n)
+    allocate (iseed(n))
+    do i = 1,n
+      iseed(i) = base+7919*cnt+104729*i
+    end do
+    call random_seed(put=iseed)
+    seeded = .true.
+  end function env_seeded_rng
+
 end module dynamics_module
