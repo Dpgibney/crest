@@ -134,7 +134,7 @@ CONTAINS
     real(dp),intent(out) :: error
     logical,intent(in) :: calc_g
     real(dp),intent(out) :: g(:,:)
-    integer :: i,j
+    integer :: i,j,k
     real(dp) :: lambda
     real(dp),dimension(3,3) :: Rmatrix
     real(dp),dimension(4,4) :: S
@@ -142,9 +142,14 @@ CONTAINS
     real(dp) :: tmp(3)
     integer :: io
 
-    do i = 1,3
+    !> Rmatrix(i,j) = dot_product(x(i,:),y(j,:)), accumulated in one pass over the
+    !> atoms (each element summed in the same order as by dot_product)
+    Rmatrix = 0.0_dp
+    do k = 1,n
       do j = 1,3
-        Rmatrix(i,j) = dot_product(x(i,:),y(j,:))
+        do i = 1,3
+          Rmatrix(i,j) = Rmatrix(i,j) + x(i,k)*y(j,k)
+        end do
       end do
     end do
 
