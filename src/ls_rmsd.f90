@@ -142,6 +142,7 @@ CONTAINS
     real(dp) :: tmp(3)
     real(dp) :: r11,r21,r31,r12,r22,r32,r13,r23,r33
     integer :: io
+    logical :: ok
 
     !> Rmatrix(i,j) = dot_product(x(i,:),y(j,:)), accumulated in one pass over the
     !> atoms (each element summed in the same order as by dot_product). The nine
@@ -187,11 +188,15 @@ CONTAINS
 
     ! Calculate eigenvalues and eigenvectors, and
     ! take the maximum eigenvalue lambda and the corresponding eigenvector q.
-    call dstmev(S,lambda,q,io)
-    if (io /= 0) then
-      error = -1.0_wp
-      if (calc_g) g(:,1:n) = 0.0_dp
-      return
+    ! (x_norm+y_norm)/2 is an upper bound of lambda, since the squared rmsd is >= 0
+    call eig4max(S,0.5_dp*(x_norm+y_norm),lambda,q,ok)
+    if (.not.ok) then
+      call dstmev(S,lambda,q,io)
+      if (io /= 0) then
+        error = -1.0_wp
+        if (calc_g) g(:,1:n) = 0.0_dp
+        return
+      end if
     end if
 
     if (option == 1) then
@@ -262,6 +267,157 @@ CONTAINS
     U(3,3) = q00 + q33
 
   end subroutine rotation_matrix
+!-----------------------------------------------------------------------
+  subroutine eig4max(S,ub,lambda,evec,ok)
+!-----------------------------------------------------------------------
+! Largest eigenvalue lambda and its eigenvector evec of a symmetric,
+! traceless 4x4 matrix S, without a full decomposition:
+! (1) Newton iteration on the characteristic polynomial
+!        P(x) = x**4 + p2*x**2 + p1*x + p0
+!     started at an upper bound of the largest root. All roots of P are
+!     real, so from above the iteration decreases monotonically to the
+!     largest one. ub is an upper bound supplied by the caller; the
+!     bound sqrt(3/4*sum(S**2)) holds for any symmetric traceless S.
+! (2) The eigenvector is a column of adj(S - lambda*I) (which is the
+!     projector on the eigenvector times the product of the three
+!     eigenvalue gaps) and the eigenvalue its Rayleigh quotient. Done
+!     twice, the result is as accurate as a full decomposition of S.
+! ok = .false. is returned if the largest eigenvalue is not well
+! separated from the second one, if ub was not an upper bound, or if the
+! result fails the residual check; the caller then has to use dstmev.
+!-----------------------------------------------------------------------
+    real(dp),intent(in) :: S(4,4)
+    real(dp),intent(in) :: ub
+    real(dp),intent(out) :: lambda
+    real(dp),intent(out) :: evec(4)
+    logical,intent(out) :: ok
+    !> smallest accepted P'(lambda)/lambda**3: the relative gap to the second
+    !> eigenvalue is then at least ~1e-4
+    real(dp),parameter :: septhr = 1.0e-3_dp
+    !> largest accepted residual |S*evec - lambda*evec|/lambda
+    real(dp),parameter :: resthr = 1.0e-13_dp
+    !> largest accepted relative change of lambda by the Rayleigh quotients
+    real(dp),parameter :: rootthr = 1.0e-8_dp
+    integer,parameter :: maxit = 60
+    real(dp) :: B(4,4),w(4)
+    real(dp) :: p0,p1,p2,x,x2,pa,pb,px,dpx,d,xtol,rnorm
+    integer :: it,j,pass
+
+    ok = .false.
+    lambda = 0.0_dp
+    evec = 0.0_dp
+
+    !> coefficients of the characteristic polynomial (the trace is zero)
+    p2 = -(0.5_dp*(S(1,1)*S(1,1)+S(2,2)*S(2,2)+S(3,3)*S(3,3)+S(4,4)*S(4,4)) &
+      &   +S(2,1)*S(2,1)+S(3,1)*S(3,1)+S(4,1)*S(4,1) &
+      &   +S(3,2)*S(3,2)+S(4,2)*S(4,2)+S(4,3)*S(4,3))
+    call adjsym4(S,0.0_dp,B,p0)
+    p1 = -(B(1,1)+B(2,2)+B(3,3)+B(4,4))
+
+    !> Newton iteration from above
+    x = min(ub,sqrt(-1.5_dp*p2))
+    if (.not. (x > 0.0_dp)) return
+    xtol = 4.0_dp*epsilon(1.0_dp)
+    dpx = 0.0_dp
+    do it = 1,maxit
+      x2 = x*x
+      pb = (x2+p2)*x
+      pa = pb+p1
+      px = pa*x+p0                !> P(x)
+      dpx = 2.0_dp*x2*x+pb+pa     !> P'(x)
+      if (.not. (dpx > 0.0_dp)) return
+      d = px/dpx
+      if (.not. (d > xtol*x)) exit
+      x = x-d
+    end do
+    if (it > maxit) return
+    !> x is the largest root if it lies above the largest roots of P'' and P'
+    !> (6*x**2+p2 > 0 and P'(x) > 0); P'(x) is also the product of the three gaps
+    if (.not. (6.0_dp*x*x+p2 > 0.0_dp)) return
+    if (.not. (dpx > septhr*x*x*x)) return
+
+    !> eigenvector and Rayleigh quotient, twice
+    lambda = x
+    do pass = 1,2
+      call adjsym4(S,lambda,B,d)
+      j = 1
+      if (abs(B(2,2)) > abs(B(j,j))) j = 2
+      if (abs(B(3,3)) > abs(B(j,j))) j = 3
+      if (abs(B(4,4)) > abs(B(j,j))) j = 4
+      rnorm = sqrt(B(1,j)*B(1,j)+B(2,j)*B(2,j)+B(3,j)*B(3,j)+B(4,j)*B(4,j))
+      if (.not. (rnorm > 0.0_dp)) return
+      rnorm = 1.0_dp/rnorm
+      evec(1) = B(1,j)*rnorm
+      evec(2) = B(2,j)*rnorm
+      evec(3) = B(3,j)*rnorm
+      evec(4) = B(4,j)*rnorm
+      w(1) = S(1,1)*evec(1)+S(2,1)*evec(2)+S(3,1)*evec(3)+S(4,1)*evec(4)
+      w(2) = S(2,1)*evec(1)+S(2,2)*evec(2)+S(3,2)*evec(3)+S(4,2)*evec(4)
+      w(3) = S(3,1)*evec(1)+S(3,2)*evec(2)+S(3,3)*evec(3)+S(4,3)*evec(4)
+      w(4) = S(4,1)*evec(1)+S(4,2)*evec(2)+S(4,3)*evec(3)+S(4,4)*evec(4)
+      lambda = evec(1)*w(1)+evec(2)*w(2)+evec(3)*w(3)+evec(4)*w(4)
+    end do
+
+    !> residual check; lambda must also still be the root found by the iteration
+    d = max(abs(w(1)-lambda*evec(1)),abs(w(2)-lambda*evec(2)), &
+      &     abs(w(3)-lambda*evec(3)),abs(w(4)-lambda*evec(4)))
+    ok = (d <= resthr*x) .and. (abs(lambda-x) <= rootthr*x)
+
+  end subroutine eig4max
+!-----------------------------------------------------------------------
+  pure subroutine adjsym4(S,x,B,det)
+!-----------------------------------------------------------------------
+! B = adjugate (transposed cofactor matrix) and det = determinant of the
+! symmetric 4x4 matrix S - x*I, from the 2x2 minors of its upper and lower
+! two rows. Only the lower triangle of S is used.
+!-----------------------------------------------------------------------
+    real(dp),intent(in) :: S(4,4)
+    real(dp),intent(in) :: x
+    real(dp),intent(out) :: B(4,4)
+    real(dp),intent(out) :: det
+    real(dp) :: a11,a21,a31,a41,a22,a32,a42,a33,a43,a44
+    real(dp) :: s0,s1,s2,s3,s4,s5,c0,c1,c2,c3,c4,c5
+
+    a11 = S(1,1)-x; a21 = S(2,1); a31 = S(3,1); a41 = S(4,1)
+    a22 = S(2,2)-x; a32 = S(3,2); a42 = S(4,2)
+    a33 = S(3,3)-x; a43 = S(4,3)
+    a44 = S(4,4)-x
+
+    !> minors of rows 1,2 (columns 12,13,14,23,24,34)
+    s0 = a11*a22-a21*a21
+    s1 = a11*a32-a21*a31
+    s2 = a11*a42-a21*a41
+    s3 = a21*a32-a22*a31
+    s4 = a21*a42-a22*a41
+    s5 = a31*a42-a32*a41
+    !> minors of rows 3,4 (columns 12,13,14,23,24,34)
+    c0 = s5
+    c1 = a31*a43-a41*a33
+    c2 = a31*a44-a41*a43
+    c3 = a32*a43-a42*a33
+    c4 = a32*a44-a42*a43
+    c5 = a33*a44-a43*a43
+
+    det = s0*c5-s1*c4+s2*c3+s3*c2-s4*c1+s5*c0
+
+    B(1,1) = a22*c5-a32*c4+a42*c3
+    B(2,1) = -a21*c5+a32*c2-a42*c1
+    B(3,1) = a21*c4-a22*c2+a42*c0
+    B(4,1) = -a21*c3+a22*c1-a32*c0
+    B(2,2) = a11*c5-a31*c2+a41*c1
+    B(3,2) = -a11*c4+a21*c2-a41*c0
+    B(4,2) = a11*c3-a21*c1+a31*c0
+    B(3,3) = a41*s4-a42*s2+a44*s0
+    B(4,3) = -a41*s3+a42*s1-a43*s0
+    B(4,4) = a31*s3-a32*s1+a33*s0
+    B(1,2) = B(2,1)
+    B(1,3) = B(3,1)
+    B(1,4) = B(4,1)
+    B(2,3) = B(3,2)
+    B(2,4) = B(4,2)
+    B(3,4) = B(4,3)
+
+  end subroutine adjsym4
 !-----------------------------------------------------------------------
   subroutine DSTMEV(A,lambda,evec,io)
 !-----------------------------------------------------------------------
