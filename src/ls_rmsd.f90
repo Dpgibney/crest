@@ -80,6 +80,9 @@ CONTAINS
 ! if calc_g == .true., derivative of RMSD with respect to coord1
 ! is returned
 !-----------------------------------------------------------------------
+! (split into rmsd_center and rmsd_centered, so that callers comparing
+!  one structure with many can center each structure only once)
+!-----------------------------------------------------------------------
 
     integer,intent(in) :: n,option
     real(dp),dimension(:,:),intent(in) :: coord1,coord2
@@ -88,37 +91,57 @@ CONTAINS
     real(dp),intent(out) :: error
     logical,intent(in) :: calc_g
     real(dp),intent(out) :: g(:,:)
-    integer :: i,j
     real(dp),dimension(3,n) :: x,y
-    real(dp),dimension(n) :: xi,yi
-    real(dp) :: x_norm,y_norm,lambda
+    real(dp) :: x_norm,y_norm
+
+    call rmsd_center(n,coord1,x,x_center,x_norm)
+    call rmsd_center(n,coord2,y,y_center,y_norm)
+    call rmsd_centered(n,x,y,x_norm,y_norm,option,U,error,calc_g,g)
+  end subroutine rmsd
+
+  subroutine rmsd_center(n,coord,x,x_center,x_norm)
+!-----------------------------------------------------------------------
+!  coord(3,n) moved to its center: x(3,n), the center x_center(3) and
+!  x_norm = sum of the squared centered coordinates (as used by rmsd)
+!-----------------------------------------------------------------------
+    integer,intent(in) :: n
+    real(dp),dimension(:,:),intent(in) :: coord
+    real(dp),intent(out) :: x(3,n)
+    real(dp),dimension(3),intent(out) :: x_center
+    real(dp),intent(out) :: x_norm
+    real(dp),dimension(n) :: xi
+    integer :: i
+    x(:,1:n) = coord(:,1:n)
+    x_norm = 0.0_dp
+    do i = 1,3
+      xi(:) = x(i,:)
+      x_center(i) = sum(xi(1:n)) / dble(n)
+      xi(:) = xi(:) - x_center(i)
+      x(i,:) = xi(:)
+      x_norm = x_norm + dot_product(xi,xi)
+    end do
+  end subroutine rmsd_center
+
+  subroutine rmsd_centered(n,x,y,x_norm,y_norm,option,U,error,calc_g,g)
+!-----------------------------------------------------------------------
+!  rmsd for two centered coordinate sets x(3,n), y(3,n) with their
+!  norms (from rmsd_center); U, error and g as in rmsd
+!-----------------------------------------------------------------------
+    integer,intent(in) :: n,option
+    real(dp),intent(in) :: x(3,n),y(3,n)
+    real(dp),intent(in) :: x_norm,y_norm
+    real(dp),dimension(:,:),intent(out) :: U
+    real(dp),intent(out) :: error
+    logical,intent(in) :: calc_g
+    real(dp),intent(out) :: g(:,:)
+    integer :: i,j
+    real(dp) :: lambda
     real(dp),dimension(3,3) :: Rmatrix
     real(dp),dimension(4,4) :: S
     real(dp),dimension(4) :: q
     real(dp) :: tmp(3)
     integer :: io
 
-    ! make copies of the original coordinates
-    x(:,1:n) = coord1(:,1:n)
-    y(:,1:n) = coord2(:,1:n)
-
-    ! calculate the barycenters, centroidal coordinates, and the norms
-    x_norm = 0.0_dp
-    y_norm = 0.0_dp
-    do i = 1,3
-      xi(:) = x(i,:)
-      yi(:) = y(i,:)
-      x_center(i) = sum(xi(1:n)) / dble(n)
-      y_center(i) = sum(yi(1:n)) / dble(n)
-      xi(:) = xi(:) - x_center(i)
-      yi(:) = yi(:) - y_center(i)
-      x(i,:) = xi(:)
-      y(i,:) = yi(:)
-      x_norm = x_norm + dot_product(xi,xi)
-      y_norm = y_norm + dot_product(yi,yi)
-    end do
-
-    ! calculate the R matrix
     do i = 1,3
       do j = 1,3
         Rmatrix(i,j) = dot_product(x(i,:),y(j,:))
@@ -151,6 +174,7 @@ CONTAINS
     call dstmev(S,lambda,q,io)
     if (io /= 0) then
       error = -1.0_wp
+      if (calc_g) g(:,1:n) = 0.0_dp
       return
     end if
 
@@ -164,14 +188,14 @@ CONTAINS
 
     if (calc_g) then
       do i = 1,n
+        tmp(:) = matmul(transpose(U(:,:)),y(:,i))  !> the same for all three j
         do j = 1,3
-          tmp(:) = matmul(transpose(U(:,:)),y(:,i))
           g(j,i) = (x(j,i) - tmp(j)) / (error * dble(n))
         end do
       end do
     end if
 
-  end subroutine rmsd
+  end subroutine rmsd_centered
 !-----------------------------------------------------------------------
   subroutine rotation_matrix(q,U)
 !-----------------------------------------------------------------------

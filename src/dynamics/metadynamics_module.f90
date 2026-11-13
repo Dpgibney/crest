@@ -60,6 +60,11 @@ module metadynamics_module
     character(len=:),allocatable :: biasfile !> specify a file from which the bias is obtained
     logical,allocatable :: atinclude(:) !specify atoms to include in RMSD potentail
     real(wp),allocatable :: cvxyz(:,:,:) !ensemble of CV structures to calculate RMSD from
+    !> centered copies of cvxyz and their norms for the RMSD bias, made when a structure
+    !> is first used (calc_rmsd_mtd); cvok(i) must be reset when cvxyz(:,:,i) changes
+    real(wp),allocatable :: cvc(:,:,:)
+    real(wp),allocatable :: cvnorm(:)
+    logical,allocatable :: cvok(:)
 
     !>--- damping of the MTD potential
     integer :: damptype = 0
@@ -184,6 +189,8 @@ contains  !> MODULE PROCEDURES START HERE
 
 
     return
+    !>--- the reference structures may have changed: centered copies are made again
+    if (allocated(pot%cvok)) deallocate (pot%cvc,pot%cvnorm,pot%cvok)
   end subroutine mtd_ini
 
 !========================================================================================!
@@ -194,6 +201,7 @@ contains  !> MODULE PROCEDURES START HERE
 !**********************************************
     class(mtdpot) :: self
     if (allocated(self%cvxyz)) deallocate (self%cvxyz)
+    if (allocated(self%cvok)) deallocate (self%cvc,self%cvnorm,self%cvok)
     if (allocated(self%atinclude)) deallocate (self%atinclude)
     if (allocated(self%cv)) deallocate (self%cv)
     if (allocated(self%cvgrd)) deallocate (self%cvgrd)
@@ -277,6 +285,7 @@ contains  !> MODULE PROCEDURES START HERE
           !>--- The first one should be sligthly distorted
           call rmsdcv_perturb(mol%nat,pot%cvxyz(:,:,pot%ncur))
         end if
+        if (allocated(pot%cvok)) pot%cvok(pot%ncur) = .false.
         if (pr) then
           write (*,'(2x,"adding snapshot to metadynamics bias, now at ",i0," CVs")') pot%ncur
         end if
@@ -458,8 +467,9 @@ contains  !> MODULE PROCEDURES START HERE
     real(wp),allocatable :: xyzref(:,:)
     real(wp),allocatable :: xyzcp(:,:)
     real(wp),allocatable :: grad(:,:)
+    real(wp),allocatable :: xc(:,:)
     real(wp) :: U(3,3),x_center(3),y_center(3)
-    real(wp) :: rmsdval,E,dEdr
+    real(wp) :: rmsdval,E,dEdr,x_norm
 
     integer :: i,j,k,l
 
@@ -469,16 +479,22 @@ contains  !> MODULE PROCEDURES START HERE
     if (pot%ncur < 1) return
 
     if (.not.allocated(pot%atinclude)) then !>-- include all atoms in RMSD
-      allocate (xyzref(3,mol%nat),grad(3,mol%nat),source=0.0_wp)
+      !> As rmsd(mol%xyz, cvxyz(:,:,i)), but the current structure is centered once per
+      !> call and each reference once when it is first used (pot%cvc).
+      call mtd_cvc_check(pot)
+      allocate (xc(3,mol%nat),grad(3,mol%nat),source=0.0_wp)
+      call rmsd_center(mol%nat,mol%xyz,xc,x_center,x_norm)
       !$omp parallel default(none) &
-      !$omp shared(pot,mol) &
-      !$omp private(grad,xyzref,U,x_center,y_center,rmsdval,E,dEdr) &
+      !$omp shared(pot,mol,xc,x_norm) &
+      !$omp private(grad,U,y_center,rmsdval,E,dEdr) &
       !$omp reduction(+:ebias,grdmtd)
       !$omp do schedule(dynamic)
       do i = 1,pot%ncur
-        grad = 0.0_wp
-        xyzref = pot%cvxyz(:,:,i)
-        call rmsd(mol%nat,mol%xyz,xyzref,1,U,x_center,y_center,rmsdval, &
+        if (.not.pot%cvok(i)) then
+          call rmsd_center(mol%nat,pot%cvxyz(:,:,i),pot%cvc(:,:,i),y_center,pot%cvnorm(i))
+          pot%cvok(i) = .true.
+        end if
+        call rmsd_centered(mol%nat,xc,pot%cvc(:,:,i),x_norm,pot%cvnorm(i),1,U,rmsdval, &
         &          .true.,grad)
         E = pot%kpush*exp(-pot%alpha*rmsdval**2)
         if (i == pot%ncur.or.pot%mtdtype == cv_rmsd_static) then
@@ -490,7 +506,7 @@ contains  !> MODULE PROCEDURES START HERE
       end do
       !$omp enddo
       !$omp end parallel
-      deallocate (grad,xyzref)
+      deallocate (grad,xc)
 
     else !>--- use only selected atoms in RMSD
       k = count(pot%atinclude,1)
@@ -535,6 +551,24 @@ contains  !> MODULE PROCEDURES START HERE
 
     return
   end subroutine calc_rmsd_mtd
+
+  subroutine mtd_cvc_check(pot)
+!***********************************************************
+!* make sure the cache of centered reference structures
+!* (pot%cvc, cvnorm, cvok) matches pot%cvxyz
+!***********************************************************
+    implicit none
+    type(mtdpot) :: pot
+    integer :: nat,nall
+    nat = size(pot%cvxyz,2)
+    nall = size(pot%cvxyz,3)
+    if (allocated(pot%cvok)) then
+      if (size(pot%cvok) == nall.and.size(pot%cvc,2) == nat) return
+      deallocate (pot%cvc,pot%cvnorm,pot%cvok)
+    end if
+    allocate (pot%cvc(3,nat,nall),pot%cvnorm(nall),pot%cvok(nall))
+    pot%cvok = .false.
+  end subroutine mtd_cvc_check
 
 !========================================================================================!
   subroutine calc_std_mtd(mol,pot,cvt,ebias,grdmtd)

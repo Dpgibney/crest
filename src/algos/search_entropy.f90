@@ -480,6 +480,7 @@ subroutine crest_init_multimd_smtd(env,mddats,nsim,biasfile)
     !>--- the bias structures are transferred here
     allocate (mddats(i)%mtd(1)%cvxyz(3,nat,nall))
     mddats(i)%mtd(1)%cvxyz(:,:,:) = xyz(:,:,:)
+    if (allocated(mddats(i)%mtd(1)%cvok)) mddats(i)%mtd(1)%cvok = .false.
     mddats(i)%mtd(1)%ncur = nall    !> will not change
     mddats(i)%mtd(1)%maxsave = nall !> won't change either
 
