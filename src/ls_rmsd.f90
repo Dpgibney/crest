@@ -193,7 +193,10 @@ CONTAINS
 
     if (calc_g) then
       do i = 1,n
-        tmp(:) = matmul(transpose(U(:,:)),y(:,i))  !> the same for all three j
+        !> tmp = matmul(transpose(U),y(:,i)), written out (no library call per atom)
+        tmp(1) = U(1,1)*y(1,i)+U(2,1)*y(2,i)+U(3,1)*y(3,i)
+        tmp(2) = U(1,2)*y(1,i)+U(2,2)*y(2,i)+U(3,2)*y(3,i)
+        tmp(3) = U(1,3)*y(1,i)+U(2,3)*y(2,i)+U(3,3)*y(3,i)
         do j = 1,3
           g(j,i) = (x(j,i) - tmp(j)) / (error * dble(n))
         end do
