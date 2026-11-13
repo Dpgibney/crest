@@ -729,11 +729,26 @@ contains  !> MODULE PROCEDURES START HERE
     real(wp) :: energy,el,er
     real(wp),allocatable :: hess(:,:)
     logical :: consgeo
-    integer :: i,j,k,n3,io,ncons
+    integer :: i,j,k,n3,io,ncons,nrest
+    logical :: islocal(max(calc%nconstraints,1))
 
     ncons = calc%nconstraints
     if (ncons <= 0) return
     !>--- skip if only nonadiabatic constraints
+
+    !> Constraints that act on a few atoms only (constraint_is_local, e.g. the
+    !> automatic bond constraints of GFN-FF searches) are differentiated one by one,
+    !> displacing just their own atoms. All others, and all constraints if atoms are
+    !> frozen, go through numhess1 with a constraints-only calculation below.
+    islocal = .false.
+    if (calc%nfreeze <= 0) then
+      do i = 1,ncons
+        islocal(i) = calc%cons(i)%type >= 0.and.constraint_is_local(calc%cons(i))
+      end do
+    end if
+    if (any(islocal(1:ncons))) call constrhess_local(nat,xyz,calc,islocal,phess)
+    nrest = count(.not.islocal(1:ncons))
+    if (nrest <= 0) return
 
     !> new dummy calculation
     !> set to something arbitrary so that only constraints are considered
@@ -742,13 +757,16 @@ contains  !> MODULE PROCEDURES START HERE
     dummycalc%ncalculations = 0
     dummycalc%pr_energies = .false.
 
-    !> copy the constraints
+    !> copy the (remaining) constraints
     dummycalc%nfreeze = calc%nfreeze
-    dummycalc%nconstraints = ncons
+    dummycalc%nconstraints = nrest
     !$omp critical
-    allocate (dummycalc%cons(ncons))
+    allocate (dummycalc%cons(nrest))
+    j = 0
     do i = 1,ncons
-      dummycalc%cons(i) = calc%cons(i)
+      if (islocal(i)) cycle
+      j = j+1
+      dummycalc%cons(j) = calc%cons(i)
     end do
     if (calc%nfreeze > 0) then
       dummycalc%freezelist = calc%freezelist
@@ -770,6 +788,89 @@ contains  !> MODULE PROCEDURES START HERE
     deallocate (hess)
     return
   end subroutine constrhess
+
+  subroutine constrhess_local(nat,xyz,calc,islocal,phess)
+!*********************************************************
+!* Numerical Hessian of the constraints flagged in islocal
+!* (each acting only on its own constr%n atoms, see
+!* constraint_is_local), added to the packed Hessian phess.
+!* Same central differences and symmetrization as numhess1
+!* and constrhess, but each constraint is displaced and
+!* evaluated on its own atoms only: 2*3*constr%n
+!* evaluations of one constraint, instead of 2*3*nat
+!* engrad calls over all constraints.
+!*********************************************************
+    implicit none
+    integer,intent(in) :: nat
+    real(wp),intent(in) :: xyz(3,nat)
+    type(calcdata),intent(in) :: calc
+    logical,intent(in) :: islocal(*)
+    real(wp),intent(inout) :: phess((nat*3)*((nat*3)+1)/2)
+
+    real(wp),parameter :: step = 0.005_wp,step2 = 0.5_wp/step !> as in numhess1
+    integer,parameter :: maxn = 4 !> bond, angle and dihedral constraints have 2-4 atoms
+    real(wp),allocatable :: x(:,:),g(:,:)
+    real(wp) :: hc(3*maxn,3*maxn),gr(3,maxn),e,hij
+    integer :: ic,nc,a,b,ia,ib,jx,p,q,ip,iq,kp
+
+    allocate (x(3,nat),source=xyz)
+    allocate (g(3,nat),source=0.0_wp) !> zero except while a constraint is evaluated
+    do ic = 1,calc%nconstraints
+      if (.not.islocal(ic)) cycle
+      nc = calc%cons(ic)%n
+      !> constraints of these types with another atom count have no gradient
+      if (nc < 1.or.nc > maxn) cycle
+      do a = 1,nc
+        ia = calc%cons(ic)%atms(a)
+        do jx = 1,3
+          q = 3*(a-1)+jx
+          !> numhess1 displaces the coordinates in turn and puts each back as
+          !> ((x+step)-2*step)+step, which can differ from x in the last bit; the
+          !> coordinates it has already displaced are set to these values here, so
+          !> that each constraint is evaluated at exactly the same geometries.
+          do b = 1,nc
+            ib = calc%cons(ic)%atms(b)
+            do p = 1,3
+              if (3*(ib-1)+p < 3*(ia-1)+jx) then
+                x(p,ib) = ((xyz(p,ib)+step)-2.0_wp*step)+step
+              else
+                x(p,ib) = xyz(p,ib)
+              end if
+            end do
+          end do
+          x(jx,ia) = xyz(jx,ia)+step
+          call calc_constraint_sparse(nat,x,calc%cons(ic),e,g)
+          do b = 1,nc
+            ib = calc%cons(ic)%atms(b)
+            gr(1:3,b) = g(1:3,ib)
+            g(1:3,ib) = 0.0_wp
+          end do
+          x(jx,ia) = x(jx,ia)-2.0_wp*step
+          call calc_constraint_sparse(nat,x,calc%cons(ic),e,g)
+          do b = 1,nc
+            ib = calc%cons(ic)%atms(b)
+            hc(3*b-2:3*b,q) = (gr(1:3,b)-g(1:3,ib))*step2
+            g(1:3,ib) = 0.0_wp
+          end do
+        end do
+      end do
+      do b = 1,nc
+        ib = calc%cons(ic)%atms(b)
+        x(1:3,ib) = xyz(1:3,ib)
+      end do
+      !> symmetrize and add the block to the packed (lower triangle) Hessian
+      do q = 1,3*nc
+        iq = 3*(calc%cons(ic)%atms((q-1)/3+1)-1)+mod(q-1,3)+1
+        do p = 1,q
+          ip = 3*(calc%cons(ic)%atms((p-1)/3+1)-1)+mod(p-1,3)+1
+          hij = (hc(p,q)+hc(q,p))*0.5_wp
+          kp = max(ip,iq)*(max(ip,iq)-1)/2+min(ip,iq)
+          phess(kp) = phess(kp)+hij
+        end do
+      end do
+    end do
+    deallocate (g,x)
+  end subroutine constrhess_local
 
 !==========================================================================================!
   subroutine calc_print_energies(calc,energy,energies,gnorm,chnl)
