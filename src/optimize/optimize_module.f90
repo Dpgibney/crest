@@ -29,6 +29,7 @@ module optimize_module
   use crest_calculator
   use strucrd
   use ancopt_module
+  use lbfgs_module
   use gradientdescent_module
   use rfo_module
   use optimize_utils
@@ -80,9 +81,8 @@ contains  !> MODULE PROCEDURES START HERE
     case ( 0)
        call ancopt(molnew,calc,etot,grd,pr,wr,iostatus)
     case ( 1)
-       !> l-bfgs goes here
-      write(stdout,'(a)') 'L-BFGS currently not implemented'
-      stop
+       !> quasi-Newton in Cartesian coordinates (ANCOPT without ANC)
+       call lbfgsopt(molnew,calc,etot,grd,pr,wr,iostatus)
     case ( 2)
        !> rfo goes here
        call rfopt(molnew,calc,etot,grd,pr,wr,iostatus)
