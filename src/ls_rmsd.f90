@@ -221,6 +221,36 @@ CONTAINS
 
   end subroutine rmsd_centered
 !-----------------------------------------------------------------------
+  subroutine rmsd_addgrad(n,x,y,U,c,g)
+!-----------------------------------------------------------------------
+!  g(:,i) = g(:,i) + c*(x(:,i) - matmul(transpose(U),y(:,i)))
+!  for the centered coordinates x and y and the rotation U of
+!  rmsd_centered. With c = f/(n*rmsd) this adds f times the derivative
+!  of the rmsd with respect to x (as returned by rmsd_centered with
+!  calc_g), without a division per element and without a work array.
+!-----------------------------------------------------------------------
+    integer,intent(in) :: n
+    real(dp),intent(in) :: x(3,n),y(3,n)
+    real(dp),intent(in) :: U(3,3)
+    real(dp),intent(in) :: c
+    real(dp),intent(inout) :: g(3,n)
+    integer :: i
+    real(dp) :: u11,u21,u31,u12,u22,u32,u13,u23,u33,t1,t2,t3
+
+    u11 = U(1,1); u21 = U(2,1); u31 = U(3,1)
+    u12 = U(1,2); u22 = U(2,2); u32 = U(3,2)
+    u13 = U(1,3); u23 = U(2,3); u33 = U(3,3)
+    do i = 1,n
+      t1 = u11*y(1,i)+u21*y(2,i)+u31*y(3,i)
+      t2 = u12*y(1,i)+u22*y(2,i)+u32*y(3,i)
+      t3 = u13*y(1,i)+u23*y(2,i)+u33*y(3,i)
+      g(1,i) = g(1,i)+c*(x(1,i)-t1)
+      g(2,i) = g(2,i)+c*(x(2,i)-t2)
+      g(3,i) = g(3,i)+c*(x(3,i)-t3)
+    end do
+
+  end subroutine rmsd_addgrad
+!-----------------------------------------------------------------------
   subroutine rotation_matrix(q,U)
 !-----------------------------------------------------------------------
 ! This subroutine constructs rotation matrix U from quaternion q.

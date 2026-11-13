@@ -466,10 +466,10 @@ contains  !> MODULE PROCEDURES START HERE
 
     real(wp),allocatable :: xyzref(:,:)
     real(wp),allocatable :: xyzcp(:,:)
-    real(wp),allocatable :: grad(:,:)
-    real(wp),allocatable :: xc(:,:)
-    real(wp) :: U(3,3),x_center(3),y_center(3)
-    real(wp) :: rmsdval,E,dEdr,x_norm
+    real(wp),allocatable :: gsel(:,:)
+    real(wp),allocatable :: xc(:,:),yc(:,:)
+    real(wp) :: U(3,3),x_center(3),y_center(3),gdum(3,1)
+    real(wp) :: rmsdval,E,dEdr,x_norm,y_norm
 
     integer :: i,j,k,l
 
@@ -478,15 +478,20 @@ contains  !> MODULE PROCEDURES START HERE
 
     if (pot%ncur < 1) return
 
+    !> For each reference: E = kpush*exp(-alpha*rmsd**2) and its gradient
+    !> dE/drmsd * drmsd/dx with drmsd/dx(:,i) = (x(:,i) - U^T y(:,i))/(n*rmsd) for the
+    !> centered coordinates x, y and the rotation U. The gradient is added to the sum
+    !> directly (rmsd_addgrad), there is no gradient for rmsd = 0.
+
     if (.not.allocated(pot%atinclude)) then !>-- include all atoms in RMSD
       !> As rmsd(mol%xyz, cvxyz(:,:,i)), but the current structure is centered once per
       !> call and each reference once when it is first used (pot%cvc).
       call mtd_cvc_check(pot)
-      allocate (xc(3,mol%nat),grad(3,mol%nat),source=0.0_wp)
+      allocate (xc(3,mol%nat),source=0.0_wp)
       call rmsd_center(mol%nat,mol%xyz,xc,x_center,x_norm)
       !$omp parallel default(none) &
       !$omp shared(pot,mol,xc,x_norm) &
-      !$omp private(grad,U,y_center,rmsdval,E,dEdr) &
+      !$omp private(U,y_center,rmsdval,E,dEdr,gdum) &
       !$omp reduction(+:ebias,grdmtd)
       !$omp do schedule(dynamic)
       do i = 1,pot%ncur
@@ -495,58 +500,70 @@ contains  !> MODULE PROCEDURES START HERE
           pot%cvok(i) = .true.
         end if
         call rmsd_centered(mol%nat,xc,pot%cvc(:,:,i),x_norm,pot%cvnorm(i),1,U,rmsdval, &
-        &          .true.,grad)
+        &          .false.,gdum)
         E = pot%kpush*exp(-pot%alpha*rmsdval**2)
         if (i == pot%ncur.or.pot%mtdtype == cv_rmsd_static) then
           E = E*pot%damp
         end if
         ebias = ebias+E
         dEdr = -2.0_wp*pot%alpha*e*rmsdval
-        grdmtd = grdmtd+dEdr*grad
+        if (rmsdval > 0.0_wp) then
+          call rmsd_addgrad(mol%nat,xc,pot%cvc(:,:,i),U,dEdr/(rmsdval*real(mol%nat,wp)),grdmtd)
+        end if
       end do
       !$omp enddo
       !$omp end parallel
-      deallocate (grad,xc)
+      deallocate (xc)
 
     else !>--- use only selected atoms in RMSD
       k = count(pot%atinclude,1)
       if (k < 1) return
-      allocate (xyzcp(3,k),xyzref(3,k),grad(3,k),source=0.0_wp)
+      allocate (xyzcp(3,k),xc(3,k),gsel(3,k),source=0.0_wp)
+      l = 0
+      do j = 1,mol%nat
+        if (pot%atinclude(j)) then
+          l = l+1
+          xyzcp(:,l) = mol%xyz(:,j)
+        end if
+      end do
+      call rmsd_center(k,xyzcp,xc,x_center,x_norm)
       !$omp parallel default(none) &
-      !$omp shared(pot,mol,k) &
-      !$omp private(grad,xyzref,U,x_center,y_center,rmsdval,E,dEdr) &
-      !$omp private(xyzcp,j,l) &
-      !$omp reduction(+:ebias,grdmtd)
+      !$omp shared(pot,mol,k,xc,x_norm) &
+      !$omp private(xyzref,yc,U,y_center,y_norm,rmsdval,E,dEdr,gdum,j,l) &
+      !$omp reduction(+:ebias,gsel)
+      allocate (xyzref(3,k),yc(3,k))
       !$omp do schedule(dynamic)
       do i = 1,pot%ncur
-        grad = 0.0_wp
         l = 0
         do j = 1,mol%nat
           if (pot%atinclude(j)) then
             l = l+1
-            xyzcp(:,l) = mol%xyz(:,j)
             xyzref(:,l) = pot%cvxyz(:,j,i)
           end if
         end do
-        call rmsd(k,xyzcp,xyzref,1,U,x_center,y_center,rmsdval, &
-        &          .true.,grad)
+        call rmsd_center(k,xyzref,yc,y_center,y_norm)
+        call rmsd_centered(k,xc,yc,x_norm,y_norm,1,U,rmsdval,.false.,gdum)
         E = pot%kpush*exp(-pot%alpha*rmsdval**2)
         if (i == pot%ncur.or.pot%mtdtype == cv_rmsd_static) then
           E = E*pot%damp
         end if
         ebias = ebias+E
         dEdr = -2.0_wp*pot%alpha*e*rmsdval
-        l = 0
-        do j = 1,mol%nat
-          if (pot%atinclude(j)) then
-            l = l+1
-            grdmtd(:,j) = grdmtd(:,j)+dEdr*grad(:,l)
-          end if
-        end do
+        if (rmsdval > 0.0_wp) then
+          call rmsd_addgrad(k,xc,yc,U,dEdr/(rmsdval*real(k,wp)),gsel)
+        end if
       end do
       !$omp enddo
+      deallocate (xyzref,yc)
       !$omp end parallel
-      deallocate (grad,xyzref,xyzcp)
+      l = 0
+      do j = 1,mol%nat
+        if (pot%atinclude(j)) then
+          l = l+1
+          grdmtd(:,j) = gsel(:,l)
+        end if
+      end do
+      deallocate (gsel,xc,xyzcp)
     end if
 
     return
