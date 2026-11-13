@@ -53,10 +53,20 @@ contains !> MODULE PROCEDURES START HERE
     integer,allocatable   :: ind(:)
     real(wp),allocatable  :: tmp(:,:)
     real(wp),allocatable  :: e(:)
+    real(wp),allocatable  :: r0(:)
     real(wp)              :: a0,b0,c0
 
     n3 = 3*n
     allocate (tmp(3,n),e(n3),ind(n3))
+    !> interatomic distances of the original geometry, the same for every mode
+    allocate (r0(n*(n-1)/2))
+    k = 0
+    do i = 2,n
+      do j = 1,i-1
+        k = k+1
+        r0(k) = sqrt((xyz(1,i)-xyz(1,j))**2+(xyz(2,i)-xyz(2,j))**2+(xyz(3,i)-xyz(3,j))**2)
+      end do
+    end do
     nn = 0
     do ii = 1,n3
       if (eig(ii) .gt. 0.05_wp) cycle  !> only lowest checked
@@ -68,9 +78,11 @@ contains !> MODULE PROCEDURES START HERE
         end do
       end do
       c0 = 0            !> compared all interatomic distances of original and distortet geom.
+      kk = 0
       do i = 2,n
         do j = 1,i-1
-          a0 = sqrt((xyz(1,i)-xyz(1,j))**2+(xyz(2,i)-xyz(2,j))**2+(xyz(3,i)-xyz(3,j))**2)
+          kk = kk+1
+          a0 = r0(kk)
           b0 = sqrt((tmp(1,i)-tmp(1,j))**2+(tmp(2,i)-tmp(2,j))**2+(tmp(3,i)-tmp(3,j))**2)
           c0 = c0+(a0-b0)**2
         end do
@@ -88,7 +100,7 @@ contains !> MODULE PROCEDURES START HERE
     do i = 1,nend
       eig(ind(i)) = 0.0_wp  !> identifier for rot/tra
     end do
-    deallocate (ind,e,tmp)
+    deallocate (r0,ind,e,tmp)
     return
   contains
     recursive subroutine detrotra_qsort(a,first,last,ind)
