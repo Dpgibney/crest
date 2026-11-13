@@ -21,7 +21,7 @@
 ! under the Open-source software LGPL-3.0 Licencse.
 !================================================================================!
 module optimize_type
-   use iso_fortran_env, only: wp=>real64
+   use iso_fortran_env, only: wp=>real64, sp=>real32
    use optimize_maths, only: detrotra8
    implicit none
 
@@ -35,6 +35,8 @@ module optimize_type
       integer  :: nvar !< actual dimension
       real(wp) :: hlow
       real(wp) :: hmax
+      !> diagonalize the model Hessian in single precision (ssyevd) when generating the ANC
+      logical  :: sp_eig = .false.
       real(wp),allocatable :: hess(:)
       real(wp),allocatable :: B(:,:)
       real(wp),allocatable :: eigv(:)
@@ -202,9 +204,10 @@ subroutine generate_anc_blowup(self,xyz,hess,pr,linear,fail)
    integer, allocatable :: iwork(:)
    real(wp) :: elow,damp,thr
    real(wp),allocatable :: aux(:)
+   real(sp),allocatable :: hs(:,:),ws(:),auxs(:)
 
    !> LAPACK
-   external :: dsyevd
+   external :: dsyevd,ssyevd
 
    fail = .false.
    self%xyz = xyz
@@ -215,12 +218,26 @@ subroutine generate_anc_blowup(self,xyz,hess,pr,linear,fail)
 
    !> workspace only, 2*n3**2 reals: not zeroed
    allocate(iwork(liwork))
-   allocate(aux(lwork))
-
-   call dsyevd('V','U',self%n3,hess,self%n3,self%eigv, &
-      &        aux,lwork,iwork,liwork,info)
-
-   deallocate(aux,iwork)
+   if (self%sp_eig) then
+      !> Single precision eigenvalues and eigenvectors (about half the time). The ANC
+      !> are then orthonormal eigenvectors of the model Hessian to ~1e-6 only, which
+      !> is far below what the optimizer needs from its coordinates and its start Hessian.
+      allocate(hs(self%n3,self%n3),ws(self%n3),auxs(lwork))
+      do i = 1, self%n3
+         hs(1:i,i) = real(hess(1:i,i),sp)   !> upper triangle, the lower one is not set
+      enddo
+      call ssyevd('V','U',self%n3,hs,self%n3,ws, &
+         &        auxs,lwork,iwork,liwork,info)
+      hess = real(hs,wp)
+      self%eigv = real(ws,wp)
+      deallocate(hs,ws,auxs)
+   else
+      allocate(aux(lwork))
+      call dsyevd('V','U',self%n3,hess,self%n3,self%eigv, &
+         &        aux,lwork,iwork,liwork,info)
+      deallocate(aux)
+   endif
+   deallocate(iwork)
 
    call detrotra8(linear,self%n,self%xyz,hess,self%eigv) 
 

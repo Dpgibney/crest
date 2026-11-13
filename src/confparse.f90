@@ -1088,6 +1088,24 @@ subroutine parseflags(env,arg,nra)
       case ('-opt','-optlev')             !> settings for optimization level of GFN-xTB
         env%optlev = optlevnum(arg(i+1))
         write (*,'(2x,a,1x,a)') trim(arg(i)),optlevflag(env%optlev)
+      case ('-ancsp')                     !> ANCOPT: diagonalize the model Hessian in single precision
+        env%ancsp = .true.
+        write (*,'(2x,a,1x,a)') trim(arg(i)),': single precision ANC generation'
+      case ('-optengine','-opt_engine')   !> optimization engine, as opt_engine in the input file
+        select case (trim(arg(i+1)))
+        case ('ancopt','rfo-anc')
+          env%optengine = 0
+        case ('lbfgs','l-bfgs')
+          env%optengine = 1
+        case ('rfo','rfo-cart')
+          env%optengine = 2
+        case ('gd')
+          env%optengine = -1
+        case default
+          write (*,'(2x,a,1x,a,1x,a)') trim(arg(i)),': unknown engine',trim(arg(i+1))
+          error stop
+        end select
+        write (*,'(2x,a,1x,a)') trim(arg(i)),trim(arg(i+1))
       case ('-gfn','-gfn1','-gfn2','-gfn0','-gff','-gfnff')
         ctmp = argument
         if (argument == '-gfn') then
@@ -2216,6 +2234,8 @@ subroutine parseflags(env,arg,nra)
 !>--- pass on opt-level to new calculator
   if (.not.env%legacy) then
     env%calc%optlev = nint(env%optlev)
+    if (env%ancsp) env%calc%anc_sp = .true.
+    if (env%optengine /= -99) env%calc%opt_engine = env%optengine
   end if
 
 !>--- ONIOM setup from toml file

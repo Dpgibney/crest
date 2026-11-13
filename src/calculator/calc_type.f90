@@ -251,6 +251,7 @@ module calc_type
     logical  :: tsopt = .false.
     integer  :: iupdat = 0  !> 0=BFGS, 1=Powell, 2=SR1, 3=Bofill, 4=Schlegel
     integer  :: opt_engine = 0 !> default: ANCOPT
+    logical  :: anc_sp = .false. !> ANCOPT: diagonalize the model Hessian in single precision
 
 !>--- GFN0* data, needed for special MECP application
     type(gfn0_data),allocatable  :: g0calc
@@ -322,6 +323,7 @@ contains  !>--- Module routines start here
     self%tsopt = .false.
     self%iupdat = 0  !> 0=BFGS, 1=Powell, 2=SR1, 3=Bofill, 4=Schlegel
     self%opt_engine = 0 !> default: ANCOPT
+    self%anc_sp = .false.
 
     self%pr_energies = .false.
     self%eout_unit = stdout
@@ -564,6 +566,8 @@ contains  !>--- Module routines start here
     self%average_conv = src%average_conv
     self%tsopt = src%tsopt
     self%iupdat = src%iupdat
+    self%opt_engine = src%opt_engine
+    self%anc_sp = src%anc_sp
 
     self%pr_energies = src%pr_energies
     self%eout_unit = src%eout_unit

@@ -159,6 +159,7 @@ contains  !> MODULE PROCEDURES START HERE
     !$omp critical
     allocate (h(nat3,nat3),hess(nat3*(nat3+1)/2),eig(nat3))
     call OPT%allocate(mol%nat,nvar,hlow,hmax)
+    OPT%sp_eig = calc%anc_sp
     allocate (molopt%at(mol%nat),molopt%xyz(3,mol%nat))
     !$omp end critical
 

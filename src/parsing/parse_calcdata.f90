@@ -579,6 +579,9 @@ contains !> MODULE PROCEDURES START HERE
     case ('exact_rf')
       calc%exact_rf = kv%value_b
 
+    case ('anc_sp','anc_single_precision')
+      calc%anc_sp = kv%value_b !> ANCOPT: single precision diagonalization of the model Hessian
+
     case default
       rd = .false.
     end select

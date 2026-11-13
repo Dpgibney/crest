@@ -412,6 +412,8 @@ module crest_data
     integer  :: maxopt
     real(wp) :: hlowopt
     real(wp) :: microopt
+    logical :: ancsp = .false.   !> command line: single precision ANC generation in ANCOPT
+    integer :: optengine = -99   !> command line: optimization engine (calc%opt_engine), -99 = not set
     real(wp) :: s6opt
 
     integer :: nmetadyn
