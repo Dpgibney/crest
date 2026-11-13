@@ -140,18 +140,29 @@ CONTAINS
     real(dp),dimension(4,4) :: S
     real(dp),dimension(4) :: q
     real(dp) :: tmp(3)
+    real(dp) :: r11,r21,r31,r12,r22,r32,r13,r23,r33
     integer :: io
 
     !> Rmatrix(i,j) = dot_product(x(i,:),y(j,:)), accumulated in one pass over the
-    !> atoms (each element summed in the same order as by dot_product)
-    Rmatrix = 0.0_dp
+    !> atoms (each element summed in the same order as by dot_product). The nine
+    !> sums are scalars so that they stay in registers.
+    r11 = 0.0_dp; r21 = 0.0_dp; r31 = 0.0_dp
+    r12 = 0.0_dp; r22 = 0.0_dp; r32 = 0.0_dp
+    r13 = 0.0_dp; r23 = 0.0_dp; r33 = 0.0_dp
     do k = 1,n
-      do j = 1,3
-        do i = 1,3
-          Rmatrix(i,j) = Rmatrix(i,j) + x(i,k)*y(j,k)
-        end do
-      end do
+      r11 = r11 + x(1,k)*y(1,k)
+      r21 = r21 + x(2,k)*y(1,k)
+      r31 = r31 + x(3,k)*y(1,k)
+      r12 = r12 + x(1,k)*y(2,k)
+      r22 = r22 + x(2,k)*y(2,k)
+      r32 = r32 + x(3,k)*y(2,k)
+      r13 = r13 + x(1,k)*y(3,k)
+      r23 = r23 + x(2,k)*y(3,k)
+      r33 = r33 + x(3,k)*y(3,k)
     end do
+    Rmatrix(1,1) = r11; Rmatrix(2,1) = r21; Rmatrix(3,1) = r31
+    Rmatrix(1,2) = r12; Rmatrix(2,2) = r22; Rmatrix(3,2) = r32
+    Rmatrix(1,3) = r13; Rmatrix(2,3) = r23; Rmatrix(3,3) = r33
 
     ! S matrix
     S(1,1) = Rmatrix(1,1) + Rmatrix(2,2) + Rmatrix(3,3)
