@@ -178,6 +178,9 @@ contains
     logical,allocatable :: far(:,:)
     integer,allocatable :: nnb(:),nb(:,:)
     integer :: iin,jin,kin,lin
+    real(wp),allocatable :: pex(:,:)
+    real(wp) :: dv(3),fv(3),gv(3),hv(3),av(3),bv(3)
+    real(wp) :: f2,g2,h2,a2,b2,gn,hn,fg,hg,pijk,ci,cl,cfa,chb
 
     Real(wp) :: Cart(3,nAtoms),rij(3),rjk(3),rkl(3), &
    &       Hess((3 * nAtoms) * (3 * nAtoms + 1) / 2),si(3),sj(3),sk(3), &
@@ -545,171 +548,130 @@ contains
 !
 !     Hessian for torsion
 !
+!     Each term needs one exponential, tij = rkt*exp(p_ij + p_jk + p_kl), from the pair
+!     exponents p_ab = alpha_ab*(r0_ab**2 - r_ab**2) tabulated once below, and its
+!     B-vectors in closed form rather than from Trsn(). With F = r_i-r_j, G = r_j-r_k,
+!     H = r_l-r_k, A = FxG, B = HxG, the exact torsion derivatives (Blondel & Karplus,
+!     J. Comput. Chem. 17, 1132 (1996)) are
+!       s_i = -|G|/A.A A,  s_l = |G|/B.B B,
+!       s_j = (|G| + F.G/|G|)/A.A A - H.G/(B.B |G|) B,  s_k = -(s_i + s_j + s_l).
+!     Trsn() does not return exactly these: its internal Bend() stores the bond lengths
+!     of each angle in the host variables Rij1 and Rjk1 (host association), so after the
+!     second angle they hold |G| and |H|, and Wilson's formulas are evaluated with them.
+!     That amounts to replacing |G| by |F| in s_i and by |H| in the last two terms of s_j:
+!       s_i = -|F|/A.A A,  s_l = |G|/B.B B,
+!       s_j = (|F| + F.G/|H|)/A.A A - H.G/(B.B |H|) B,  s_k = -(s_i + s_j + s_l),
+!     which is what is used here, so that the model Hessian stays as it was.
+!     (Only products of two B-vectors enter the Hessian, so their common sign is irrelevant.)
+!     Both bond angles are kept within 35-145 deg, away from the singular geometries.
+!     The Hessian is the same as before up to floating-point rounding.
+    allocate (pex(nAtoms,nAtoms))
     Do jAtom = 1,nAtoms
       jr = iTabRow(iANr(jAtom))
-!       If (jr.eq.0) Go To 444
-!
-      Call DCopy(3,Cart(1,jAtom),1,xyz(1,2),1)
-!
-      Do kin = 1,nnb(jAtom)        !> kAtom /= jAtom within the cutoff of jAtom
+      Do kin = 1,nnb(jAtom)
         kAtom = nb(kin,jAtom)
-        !> The test "ij_ .le. lk_" below, with ij_ = nAtoms*(jAtom-1)+iAtom and
-        !> lk_ = nAtoms*(kAtom-1)+lAtom, holds for every iAtom and lAtom exactly when
-        !> kAtom > jAtom (both lie in 1..nAtoms): each torsion is taken once, with
-        !> jAtom > kAtom. Skip those central bonds here instead of in the innermost loop.
-        if (kAtom .gt. jAtom) cycle
         kr = iTabRow(iANr(kAtom))
-!          If (kr.eq.0) Go To 111
-
-!          if(wb(katom,jatom).lt.wthr) cycle
-!
-        Call DCopy(3,Cart(1,kAtom),1,xyz(1,3),1)
-!
-        Do iin = 1,nnb(kAtom)      !> iAtom /= kAtom within the cutoff of kAtom
+        dv(1:3) = Cart(1:3,jAtom) - Cart(1:3,kAtom)
+        pex(kAtom,jAtom) = aAv(jr,kr) * (rAv(jr,kr)**2 - (dv(1)**2 + dv(2)**2 + dv(3)**2))
+      End Do
+    End Do
+    CosFi_Max = Cos((35.0D0 / 180.D0) * Pi)
+    Do jAtom = 1,nAtoms
+      Do kin = 1,nnb(jAtom)              !> central bond j-k, each once (kAtom < jAtom)
+        kAtom = nb(kin,jAtom)
+        if (kAtom .gt. jAtom) cycle
+        gv(1:3) = Cart(1:3,jAtom) - Cart(1:3,kAtom)
+        g2 = gv(1)**2 + gv(2)**2 + gv(3)**2
+        gn = sqrt(g2)
+        Do iin = 1,nnb(kAtom)            !> iAtom within the cutoff of kAtom and jAtom
           iAtom = nb(iin,kAtom)
-          ij_ = nAtoms * (jAtom - 1) + iAtom
-          If (iAtom .eq. jAtom) Go To 333
-          ir = iTabRow(iANr(iAtom))
-!             If (ir.eq.0) Go To 333
-!
-          if (far(iatom,jatom)) cycle
-!             if(wb(iatom,katom).lt.wthr) cycle
-!             if(wb(iatom,jatom).lt.wthr) cycle
-
-          !> The i-j-k angle test does not depend on lAtom: evaluate it once here
-          !> (same expressions as in the lAtom loop) and skip the whole lAtom loop.
-          rij(1) = Cart(1,iAtom) - Cart(1,jAtom)
-          rij(2) = Cart(2,iAtom) - Cart(2,jAtom)
-          rij(3) = Cart(3,iAtom) - Cart(3,jAtom)
-          rjk(1) = Cart(1,jAtom) - Cart(1,kAtom)
-          rjk(2) = Cart(2,jAtom) - Cart(2,kAtom)
-          rjk(3) = Cart(3,jAtom) - Cart(3,kAtom)
-          rij2 = rij(1)**2 + rij(2)**2 + rij(3)**2
-          rjk2 = rjk(1)**2 + rjk(2)**2 + rjk(3)**2
-          A35 = (35.0D0 / 180.D0) * Pi
-          CosFi_Max = Cos(A35)
-          CosFi2 = (rij(1) * rjk(1) + rij(2) * rjk(2) + rij(3) * rjk(3)) &
-  &               / Sqrt(rij2 * rjk2)
-          If (Abs(CosFi2) .gt. CosFi_Max) Go To 333
-
-          Call DCopy(3,Cart(1,iAtom),1,xyz(1,1),1)
-!
-          Do lin = 1,nnb(iAtom)    !> lAtom /= iAtom within the cutoff of iAtom
+          If (iAtom .eq. jAtom) cycle
+          if (far(iAtom,jAtom)) cycle
+          fv(1:3) = Cart(1:3,iAtom) - Cart(1:3,jAtom)
+          f2 = fv(1)**2 + fv(2)**2 + fv(3)**2
+          fg = fv(1) * gv(1) + fv(2) * gv(2) + fv(3) * gv(3)
+          If (Abs(fg) / Sqrt(f2 * g2) .gt. CosFi_Max) cycle     !> angle i-j-k
+          av(1) = fv(2) * gv(3) - fv(3) * gv(2)
+          av(2) = fv(3) * gv(1) - fv(1) * gv(3)
+          av(3) = fv(1) * gv(2) - fv(2) * gv(1)
+          a2 = av(1)**2 + av(2)**2 + av(3)**2
+          pijk = pex(iAtom,jAtom) + pex(jAtom,kAtom)
+          ci = sqrt(f2) / a2
+          cfa = fg / a2
+          Do lin = 1,nnb(iAtom)          !> lAtom within the cutoff of iAtom, kAtom and jAtom
             lAtom = nb(lin,iAtom)
-            lk_ = nAtoms * (kAtom - 1) + lAtom
-            If (ij_ .le. lk_) Go To 222
-            If (lAtom .eq. jAtom) Go To 222
-            If (lAtom .eq. kAtom) Go To 222
-            lr = iTabRow(iANr(lAtom))
-!                If (lr.eq.0) Go To 222
-!
-            if (far(latom,katom)) cycle
-            if (far(latom,jatom)) cycle
-!                if(wb(latom,iatom).lt.wthr) cycle
-!                if(wb(latom,katom).lt.wthr) cycle
-!                if(wb(latom,jatom).lt.wthr) cycle
-
-            Call DCopy(3,Cart(1,lAtom),1,xyz(1,4),1)
-!
-            rij(1) = Cart(1,iAtom) - Cart(1,jAtom)
-            rij(2) = Cart(2,iAtom) - Cart(2,jAtom)
-            rij(3) = Cart(3,iAtom) - Cart(3,jAtom)
-            rij0 = rAv(ir,jr)**2
-            aij = aAv(ir,jr)
-!
-            rjk(1) = Cart(1,jAtom) - Cart(1,kAtom)
-            rjk(2) = Cart(2,jAtom) - Cart(2,kAtom)
-            rjk(3) = Cart(3,jAtom) - Cart(3,kAtom)
-            rjk0 = rAv(jr,kr)**2
-            ajk = aAv(jr,kr)
-!
-            rkl(1) = Cart(1,kAtom) - Cart(1,lAtom)
-            rkl(2) = Cart(2,kAtom) - Cart(2,lAtom)
-            rkl(3) = Cart(3,kAtom) - Cart(3,lAtom)
-            rkl0 = rAv(kr,lr)**2
-            akl = aAv(kr,lr)
-!
-            rij2 = rij(1)**2 + rij(2)**2 + rij(3)**2
-            rjk2 = rjk(1)**2 + rjk(2)**2 + rjk(3)**2
-            rkl2 = rkl(1)**2 + rkl(2)**2 + rkl(3)**2
-!              Allow only angles in the range of 35-145
-            A35 = (35.0D0 / 180.D0) * Pi
-            CosFi_Max = Cos(A35)
-            CosFi2 = (rij(1) * rjk(1) + rij(2) * rjk(2) + rij(3) * rjk(3)) &
-  &               / Sqrt(rij2 * rjk2)
-            If (Abs(CosFi2) .gt. CosFi_Max) Go To 222
-            CosFi3 = (rkl(1) * rjk(1) + rkl(2) * rjk(2) + rkl(3) * rjk(3)) &
-  &               / Sqrt(rkl2 * rjk2)
-            If (Abs(CosFi3) .gt. CosFi_Max) Go To 222
-
-            beta = rkt * &
-  &                       exp((aij * rij0 + ajk * rjk0 + akl * rkl0))
-            tij = beta * exp(-(aij * rij2 + ajk * rjk2 + akl * rkl2))
-
-            Call Trsn(xyz,4,Tau,C,.False.,.False.,'        ', &
-  &                  Dum,.False.)
-            Call DCopy(3,C(1,1),1,si,1)
-            Call DCopy(3,C(1,2),1,sj,1)
-            Call DCopy(3,C(1,3),1,sk,1)
-            Call DCopy(3,C(1,4),1,sl,1)
-!
-!-------------Off diagonal block
-!
-            Do icoor = 1,3
-              Do jCoor = 1,3
-                Hess(Ind(icoor,iAtom,jcoor,jAtom)) = &
-    &           Hess(Ind(icoor,iAtom,jcoor,jAtom)) &
-    &            + tij * si(icoor) * sj(jcoor)
-                Hess(Ind(icoor,iAtom,jcoor,kAtom)) = &
-    &           Hess(Ind(icoor,iAtom,jcoor,kAtom)) &
-    &            + tij * si(icoor) * sk(jcoor)
-                Hess(Ind(icoor,iAtom,jcoor,lAtom)) = &
-    &           Hess(Ind(icoor,iAtom,jcoor,lAtom)) &
-    &            + tij * si(icoor) * sl(jcoor)
-                Hess(Ind(icoor,jAtom,jcoor,kAtom)) = &
-    &           Hess(Ind(icoor,jAtom,jcoor,kAtom)) &
-    &            + tij * sj(icoor) * sk(jcoor)
-                Hess(Ind(icoor,jAtom,jcoor,lAtom)) = &
-    &           Hess(Ind(icoor,jAtom,jcoor,lAtom)) &
-    &            + tij * sj(icoor) * sl(jcoor)
-                Hess(Ind(icoor,kAtom,jcoor,lAtom)) = &
-    &           Hess(Ind(icoor,kAtom,jcoor,lAtom)) &
-    &            + tij * sk(icoor) * sl(jcoor)
-
-              End Do
-            End Do
-!
-!-------------Diagonal block
-!
-            Do icoor = 1,3
-              Do jCoor = 1,icoor
-                Hess(Ind(icoor,iAtom,jcoor,iAtom)) = &
-    &           Hess(Ind(icoor,iAtom,jcoor,iAtom)) &
-    &            + tij * si(icoor) * si(jcoor)
-                Hess(Ind(icoor,jAtom,jcoor,jAtom)) = &
-    &           Hess(Ind(icoor,jAtom,jcoor,jAtom)) &
-    &            + tij * sj(icoor) * sj(jcoor)
-                Hess(Ind(icoor,kAtom,jcoor,kAtom)) = &
-    &           Hess(Ind(icoor,kAtom,jcoor,kAtom)) &
-    &            + tij * sk(icoor) * sk(jcoor)
-                Hess(Ind(icoor,lAtom,jcoor,lAtom)) = &
-    &           Hess(Ind(icoor,lAtom,jcoor,lAtom)) &
-    &            + tij * sl(icoor) * sl(jcoor)
-
-!
-              End Do
-            End Do
-222         Continue
-          End Do        ! lAtom
-333       Continue
-        End Do          ! iAtom
-111     Continue
-      End Do             ! kAtom
-444   Continue
-    End Do               ! jAtom
+            If (lAtom .eq. jAtom .or. lAtom .eq. kAtom) cycle
+            if (far(lAtom,kAtom)) cycle
+            if (far(lAtom,jAtom)) cycle
+            hv(1:3) = Cart(1:3,lAtom) - Cart(1:3,kAtom)
+            h2 = hv(1)**2 + hv(2)**2 + hv(3)**2
+            hg = hv(1) * gv(1) + hv(2) * gv(2) + hv(3) * gv(3)
+            If (Abs(hg) / Sqrt(h2 * g2) .gt. CosFi_Max) cycle   !> angle j-k-l
+            bv(1) = hv(2) * gv(3) - hv(3) * gv(2)
+            bv(2) = hv(3) * gv(1) - hv(1) * gv(3)
+            bv(3) = hv(1) * gv(2) - hv(2) * gv(1)
+            b2 = bv(1)**2 + bv(2)**2 + bv(3)**2
+            tij = rkt * exp(pijk + pex(kAtom,lAtom))
+            hn = sqrt(h2)
+            cl = gn / b2
+            chb = hg / (b2 * hn)
+            si(1:3) = -ci * av(1:3)
+            sl(1:3) = cl * bv(1:3)
+            sj(1:3) = (ci + cfa / hn) * av(1:3) - chb * bv(1:3)
+            sk(1:3) = -(si(1:3) + sj(1:3) + sl(1:3))
+            call addblk(iAtom,jAtom,tij,si,sj)
+            call addblk(iAtom,kAtom,tij,si,sk)
+            call addblk(iAtom,lAtom,tij,si,sl)
+            call addblk(jAtom,kAtom,tij,sj,sk)
+            call addblk(jAtom,lAtom,tij,sj,sl)
+            call addblk(kAtom,lAtom,tij,sk,sl)
+            call adddiag(iAtom,tij,si)
+            call adddiag(jAtom,tij,sj)
+            call adddiag(kAtom,tij,sk)
+            call adddiag(lAtom,tij,sl)
+          End Do
+        End Do
+      End Do
+    End Do
     Return
 
   contains
+    subroutine addblk(ka,kb,t,u,v)
+      !> Hess(block ka, block kb) += t * u v^T for atoms ka /= kb, in packed storage
+      integer,intent(in) :: ka,kb
+      real(wp),intent(in) :: t,u(3),v(3)
+      integer :: c1,c2,p,base
+      if (ka .gt. kb) then
+        do c1 = 1,3
+          p = 3 * (ka - 1) + c1
+          base = p * (p - 1) / 2 + 3 * (kb - 1)
+          do c2 = 1,3
+            Hess(base + c2) = Hess(base + c2) + t * u(c1) * v(c2)
+          end do
+        end do
+      else
+        do c2 = 1,3
+          p = 3 * (kb - 1) + c2
+          base = p * (p - 1) / 2 + 3 * (ka - 1)
+          do c1 = 1,3
+            Hess(base + c1) = Hess(base + c1) + t * u(c1) * v(c2)
+          end do
+        end do
+      end if
+    end subroutine addblk
+    subroutine adddiag(ka,t,u)
+      !> lower triangle of Hess(block ka, block ka) += t * u u^T, in packed storage
+      integer,intent(in) :: ka
+      real(wp),intent(in) :: t,u(3)
+      integer :: c1,c2,p,base
+      do c1 = 1,3
+        p = 3 * (ka - 1) + c1
+        base = p * (p - 1) / 2 + 3 * (ka - 1)
+        do c2 = 1,c1
+          Hess(base + c2) = Hess(base + c2) + t * u(c1) * u(c2)
+        end do
+      end do
+    end subroutine adddiag
     function ixyz(i,iatom)
       integer :: ixyz
       integer,intent(in) :: i,iatom
