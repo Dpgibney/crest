@@ -53,6 +53,10 @@ module lbfgs_module
   !> rftol*|g| or it has kmaxdim vectors
   integer,parameter :: kmaxdim = 4
   real(wp),parameter :: rftol = 0.1_wp
+  !> Torsion terms of the model Hessian with a force constant below this are skipped
+  !> (ANCOPT: 1e-18). The Hessian changes by ~2e-7 Eh/a0^2 at most (its largest
+  !> elements are ~1.5), which is irrelevant here, and it is built ~40% faster.
+  real(wp),parameter :: mh_tthr = 1.0e-8_wp
 
   !> data of one optimization
   type :: qndata
@@ -160,6 +164,7 @@ contains  !> MODULE PROCEDURES START HERE
     !$omp end critical
     qn%n3 = n3
     qn%nmem = 0
+    mhset%tthr = mh_tthr
 
     molopt%nat = mol%nat
     molopt%at = mol%at

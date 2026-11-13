@@ -29,6 +29,9 @@ module modelhessian_module
     integer :: model = 0       !> model hessian selection
     real(wp) :: s6 = 20.0_wp   !> dispersion scaling
     real(wp) :: rcut = 70.0_wp !> cutoff parameter
+    !> torsion terms with a smaller force constant are skipped. With the default
+    !> their sum is below the rounding error of the largest Hessian elements.
+    real(wp) :: tthr = 1.0e-18_wp
     !> force constants
     real(wp) :: kr = 0.4000_wp
     real(wp) :: kf = 0.1300_wp
@@ -182,7 +185,7 @@ contains
     real(wp) :: dv(3),fv(3),gv(3),hv(3),av(3),bv(3)
     real(wp) :: f2,g2,h2,a2,b2,gn,fg,hg,ci,cfa,ei,ti
     real(wp) :: tsj(3),tsk(3),vj(3),vk(3),hjj(3,3),hkk(3,3),hjk(3,3),lexpmax
-    real(wp),parameter :: tthr = 1.0e-18_wp !> torsion terms with a smaller force constant are skipped
+    real(wp) :: tthr !> torsion terms with a smaller force constant are skipped (mhset%tthr)
     integer :: nl,ip,ib,c1
     integer,allocatable :: ioff(:),lpos(:),llst(:)
     real(wp),allocatable :: lhn(:),lchb(:),lexp(:),lt(:),lbv(:,:),lsl(:,:),lsj(:,:),lsk(:,:)
@@ -225,6 +228,7 @@ contains
 
     s6 = mhset%s6
     rcut = mhset%rcut
+    tthr = mhset%tthr
 
     !> The bending and torsion terms below only use atom pairs closer than the cutoff.
     !> Instead of testing every pair, triple and quadruple with rcutoff(), tabulate the
