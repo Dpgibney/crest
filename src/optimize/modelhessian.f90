@@ -174,6 +174,10 @@ contains
 
     real(wp) :: s6
     real(wp) :: rcut
+    !> pair cutoff table and neighbour lists, built once per call (see below)
+    logical,allocatable :: far(:,:)
+    integer,allocatable :: nnb(:),nb(:,:)
+    integer :: iin,jin,kin,lin
 
     Real(wp) :: Cart(3,nAtoms),rij(3),rjk(3),rkl(3), &
    &       Hess((3 * nAtoms) * (3 * nAtoms + 1) / 2),si(3),sj(3),sk(3), &
@@ -213,6 +217,26 @@ contains
 
     s6 = mhset%s6
     rcut = mhset%rcut
+
+    !> The bending and torsion terms below only use atom pairs closer than the cutoff.
+    !> Instead of testing every pair, triple and quadruple with rcutoff(), tabulate the
+    !> test once and loop over each atom's neighbours in ascending order: the same terms
+    !> are added in the same order as before, so the Hessian is bit-for-bit unchanged.
+    allocate (far(nAtoms,nAtoms),nnb(nAtoms),nb(nAtoms,nAtoms))
+    do lAtom = 1,nAtoms
+      do kAtom = 1,nAtoms
+        far(kAtom,lAtom) = rcutoff(cart,kAtom,lAtom,rcut)
+      end do
+    end do
+    do kAtom = 1,nAtoms
+      nnb(kAtom) = 0
+      do lAtom = 1,nAtoms
+        if (lAtom .ne. kAtom .and. .not.far(kAtom,lAtom)) then
+          nnb(kAtom) = nnb(kAtom)+1
+          nb(nnb(kAtom),kAtom) = lAtom
+        end if
+      end do
+    end do
 
 !
 !------- Statement functions
@@ -307,18 +331,18 @@ contains
     Do mAtom = 1,nAtoms
       mr = iTabRow(iANr(mAtom))
 !        If (mr.eq.0) Go To 20
-      Do iAtom = 1,nAtoms
-        If (iAtom .eq. mAtom) Go To 30
+      Do iin = 1,nnb(mAtom)        !> iAtom /= mAtom within the cutoff of mAtom
+        iAtom = nb(iin,mAtom)
         ir = iTabRow(iANr(iAtom))
 !          If (ir.eq.0) Go To 30
-        if (rcutoff(cart,iatom,matom,rcut)) cycle
 !          if(wb(iatom,matom).lt.wthr) cycle
-        Do jAtom = 1,iAtom - 1
+        Do jin = 1,nnb(iAtom)       !> jAtom < iAtom within the cutoff of iAtom
+          jAtom = nb(jin,iAtom)
+          if (jAtom .ge. iAtom) exit
           If (jAtom .eq. mAtom) Go To 40
           jr = iTabRow(iANr(jAtom))
 !           If (jr.eq.0) Go To 40
-          if (rcutoff(cart,jatom,iatom,rcut)) cycle
-          if (rcutoff(cart,jatom,matom,rcut)) cycle
+          if (far(jatom,matom)) cycle
 !           if(wb(jatom,iatom).lt.wthr) cycle
 !           if(wb(jatom,matom).lt.wthr) cycle
 
@@ -527,42 +551,60 @@ contains
 !
       Call DCopy(3,Cart(1,jAtom),1,xyz(1,2),1)
 !
-      Do kAtom = 1,nAtoms
-        If (kAtom .eq. jAtom) Go To 111
+      Do kin = 1,nnb(jAtom)        !> kAtom /= jAtom within the cutoff of jAtom
+        kAtom = nb(kin,jAtom)
+        !> The test "ij_ .le. lk_" below, with ij_ = nAtoms*(jAtom-1)+iAtom and
+        !> lk_ = nAtoms*(kAtom-1)+lAtom, holds for every iAtom and lAtom exactly when
+        !> kAtom > jAtom (both lie in 1..nAtoms): each torsion is taken once, with
+        !> jAtom > kAtom. Skip those central bonds here instead of in the innermost loop.
+        if (kAtom .gt. jAtom) cycle
         kr = iTabRow(iANr(kAtom))
 !          If (kr.eq.0) Go To 111
 
-        if (rcutoff(cart,katom,jatom,rcut)) cycle
 !          if(wb(katom,jatom).lt.wthr) cycle
 !
         Call DCopy(3,Cart(1,kAtom),1,xyz(1,3),1)
 !
-        Do iAtom = 1,nAtoms
+        Do iin = 1,nnb(kAtom)      !> iAtom /= kAtom within the cutoff of kAtom
+          iAtom = nb(iin,kAtom)
           ij_ = nAtoms * (jAtom - 1) + iAtom
           If (iAtom .eq. jAtom) Go To 333
-          If (iAtom .eq. kAtom) Go To 333
           ir = iTabRow(iANr(iAtom))
 !             If (ir.eq.0) Go To 333
 !
-          if (rcutoff(cart,iatom,katom,rcut)) cycle
-          if (rcutoff(cart,iatom,jatom,rcut)) cycle
+          if (far(iatom,jatom)) cycle
 !             if(wb(iatom,katom).lt.wthr) cycle
 !             if(wb(iatom,jatom).lt.wthr) cycle
 
+          !> The i-j-k angle test does not depend on lAtom: evaluate it once here
+          !> (same expressions as in the lAtom loop) and skip the whole lAtom loop.
+          rij(1) = Cart(1,iAtom) - Cart(1,jAtom)
+          rij(2) = Cart(2,iAtom) - Cart(2,jAtom)
+          rij(3) = Cart(3,iAtom) - Cart(3,jAtom)
+          rjk(1) = Cart(1,jAtom) - Cart(1,kAtom)
+          rjk(2) = Cart(2,jAtom) - Cart(2,kAtom)
+          rjk(3) = Cart(3,jAtom) - Cart(3,kAtom)
+          rij2 = rij(1)**2 + rij(2)**2 + rij(3)**2
+          rjk2 = rjk(1)**2 + rjk(2)**2 + rjk(3)**2
+          A35 = (35.0D0 / 180.D0) * Pi
+          CosFi_Max = Cos(A35)
+          CosFi2 = (rij(1) * rjk(1) + rij(2) * rjk(2) + rij(3) * rjk(3)) &
+  &               / Sqrt(rij2 * rjk2)
+          If (Abs(CosFi2) .gt. CosFi_Max) Go To 333
+
           Call DCopy(3,Cart(1,iAtom),1,xyz(1,1),1)
 !
-          Do lAtom = 1,nAtoms
+          Do lin = 1,nnb(iAtom)    !> lAtom /= iAtom within the cutoff of iAtom
+            lAtom = nb(lin,iAtom)
             lk_ = nAtoms * (kAtom - 1) + lAtom
             If (ij_ .le. lk_) Go To 222
-            If (lAtom .eq. iAtom) Go To 222
             If (lAtom .eq. jAtom) Go To 222
             If (lAtom .eq. kAtom) Go To 222
             lr = iTabRow(iANr(lAtom))
 !                If (lr.eq.0) Go To 222
 !
-            if (rcutoff(cart,latom,iatom,rcut)) cycle
-            if (rcutoff(cart,latom,katom,rcut)) cycle
-            if (rcutoff(cart,latom,jatom,rcut)) cycle
+            if (far(latom,katom)) cycle
+            if (far(latom,jatom)) cycle
 !                if(wb(latom,iatom).lt.wthr) cycle
 !                if(wb(latom,katom).lt.wthr) cycle
 !                if(wb(latom,jatom).lt.wthr) cycle
