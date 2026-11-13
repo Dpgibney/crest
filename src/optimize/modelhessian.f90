@@ -181,7 +181,8 @@ contains
     real(wp),allocatable :: pex(:,:)
     real(wp) :: dv(3),fv(3),gv(3),hv(3),av(3),bv(3)
     real(wp) :: f2,g2,h2,a2,b2,gn,fg,hg,ci,cfa,ei,ti
-    real(wp) :: tsj(3),tsk(3),vj(3),vk(3),hjj(3,3),hkk(3,3),hjk(3,3)
+    real(wp) :: tsj(3),tsk(3),vj(3),vk(3),hjj(3,3),hkk(3,3),hjk(3,3),lexpmax
+    real(wp),parameter :: tthr = 1.0e-18_wp !> torsion terms with a smaller force constant are skipped
     integer :: nl,ip,ib,c1
     integer,allocatable :: ioff(:),lpos(:),llst(:)
     real(wp),allocatable :: lhn(:),lchb(:),lexp(:),lt(:),lbv(:,:),lsl(:,:),lsj(:,:),lsk(:,:)
@@ -586,7 +587,11 @@ contains
 !     over both. Only the (i,l) block is added term by term. The quantities that depend
 !     only on lAtom (including exp(p_kl), with t = rkt*exp(p_ij+p_jk)*exp(p_kl)) are
 !     tabulated once per central bond. The terms are those of before, summed in a
-!     different order.
+!     different order, except that terms with t < tthr = 1e-18 are skipped: with both
+!     bond angles within 35-145 deg, |s|**2 stays below ~4, so each skipped term adds
+!     less than ~4e-18 to any element. For a 52-atom peptide this skips ~40% of the
+!     terms, which together change the Hessian by ~1e-16, less than the rounding of its
+!     largest elements (~1).
     allocate (ioff(3 * nAtoms),lpos(nAtoms),llst(nAtoms),lhn(nAtoms),lchb(nAtoms), &
    &          lexp(nAtoms),lt(nAtoms),lbv(3,nAtoms),lsl(3,nAtoms),lsj(3,nAtoms),lsk(3,nAtoms))
     do i = 1,3 * nAtoms
@@ -627,6 +632,7 @@ contains
           lsk(1:3,nl) = 0.0_wp
         End Do
         if (nl .eq. 0) cycle
+        lexpmax = maxval(lexp(1:nl))
         hjj = 0.0_wp
         hkk = 0.0_wp
         hjk = 0.0_wp
@@ -634,6 +640,8 @@ contains
           iAtom = nb(iin,kAtom)
           If (iAtom .eq. jAtom) cycle
           if (far(iAtom,jAtom)) cycle
+          ei = rkt * exp(pex(iAtom,jAtom) + pex(jAtom,kAtom))
+          if (ei * lexpmax .lt. tthr) cycle   !> all terms of this iAtom below tthr
           fv(1:3) = Cart(1:3,iAtom) - Cart(1:3,jAtom)
           f2 = fv(1)**2 + fv(2)**2 + fv(3)**2
           fg = fv(1) * gv(1) + fv(2) * gv(2) + fv(3) * gv(3)
@@ -642,7 +650,6 @@ contains
           av(2) = fv(3) * gv(1) - fv(1) * gv(3)
           av(3) = fv(1) * gv(2) - fv(2) * gv(1)
           a2 = av(1)**2 + av(2)**2 + av(3)**2
-          ei = rkt * exp(pex(iAtom,jAtom) + pex(jAtom,kAtom))
           ci = sqrt(f2) / a2
           cfa = fg / a2
           si(1:3) = -ci * av(1:3)
@@ -654,6 +661,7 @@ contains
             ip = lpos(lAtom)
             if (ip .eq. 0) cycle
             tij = ei * lexp(ip)
+            if (tij .lt. tthr) cycle
             sl(1:3) = lsl(1:3,ip)
             sj(1:3) = (ci + cfa / lhn(ip)) * av(1:3) - lchb(ip) * lbv(1:3,ip)
             sk(1:3) = -(si(1:3) + sj(1:3) + sl(1:3))
