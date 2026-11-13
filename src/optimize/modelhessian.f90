@@ -180,7 +180,11 @@ contains
     integer :: iin,jin,kin,lin
     real(wp),allocatable :: pex(:,:)
     real(wp) :: dv(3),fv(3),gv(3),hv(3),av(3),bv(3)
-    real(wp) :: f2,g2,h2,a2,b2,gn,hn,fg,hg,pijk,ci,cl,cfa,chb
+    real(wp) :: f2,g2,h2,a2,b2,gn,fg,hg,ci,cfa,ei,ti
+    real(wp) :: tsj(3),tsk(3),vj(3),vk(3),hjj(3,3),hkk(3,3),hjk(3,3)
+    integer :: nl,ip,ib,c1
+    integer,allocatable :: ioff(:),lpos(:),llst(:)
+    real(wp),allocatable :: lhn(:),lchb(:),lexp(:),lt(:),lbv(:,:),lsl(:,:),lsj(:,:),lsk(:,:)
 
     Real(wp) :: Cart(3,nAtoms),rij(3),rjk(3),rkl(3), &
    &       Hess((3 * nAtoms) * (3 * nAtoms + 1) / 2),si(3),sj(3),sk(3), &
@@ -576,6 +580,19 @@ contains
       End Do
     End Do
     CosFi_Max = Cos((35.0D0 / 180.D0) * Pi)
+!     For a central bond j-k, s_i depends only on iAtom and s_l only on lAtom, so most
+!     blocks of t*s s^T can be summed before they are added to the packed Hessian:
+!     (i,i), (i,j), (i,k) over lAtom; (l,l), (j,l), (k,l) over iAtom; (j,j), (k,k), (j,k)
+!     over both. Only the (i,l) block is added term by term. The quantities that depend
+!     only on lAtom (including exp(p_kl), with t = rkt*exp(p_ij+p_jk)*exp(p_kl)) are
+!     tabulated once per central bond. The terms are those of before, summed in a
+!     different order.
+    allocate (ioff(3 * nAtoms),lpos(nAtoms),llst(nAtoms),lhn(nAtoms),lchb(nAtoms), &
+   &          lexp(nAtoms),lt(nAtoms),lbv(3,nAtoms),lsl(3,nAtoms),lsj(3,nAtoms),lsk(3,nAtoms))
+    do i = 1,3 * nAtoms
+      ioff(i) = i * (i - 1) / 2
+    end do
+    lpos = 0
     Do jAtom = 1,nAtoms
       Do kin = 1,nnb(jAtom)              !> central bond j-k, each once (kAtom < jAtom)
         kAtom = nb(kin,jAtom)
@@ -583,6 +600,36 @@ contains
         gv(1:3) = Cart(1:3,jAtom) - Cart(1:3,kAtom)
         g2 = gv(1)**2 + gv(2)**2 + gv(3)**2
         gn = sqrt(g2)
+        !> lAtom candidates: within the cutoff of kAtom and jAtom, angle j-k-l in range
+        nl = 0
+        Do lin = 1,nnb(kAtom)
+          lAtom = nb(lin,kAtom)
+          If (lAtom .eq. jAtom) cycle
+          if (far(lAtom,jAtom)) cycle
+          hv(1:3) = Cart(1:3,lAtom) - Cart(1:3,kAtom)
+          h2 = hv(1)**2 + hv(2)**2 + hv(3)**2
+          hg = hv(1) * gv(1) + hv(2) * gv(2) + hv(3) * gv(3)
+          If (Abs(hg) / Sqrt(h2 * g2) .gt. CosFi_Max) cycle     !> angle j-k-l
+          nl = nl + 1
+          llst(nl) = lAtom
+          lpos(lAtom) = nl
+          bv(1) = hv(2) * gv(3) - hv(3) * gv(2)
+          bv(2) = hv(3) * gv(1) - hv(1) * gv(3)
+          bv(3) = hv(1) * gv(2) - hv(2) * gv(1)
+          b2 = bv(1)**2 + bv(2)**2 + bv(3)**2
+          lbv(1:3,nl) = bv(1:3)
+          lhn(nl) = sqrt(h2)
+          lchb(nl) = hg / (b2 * lhn(nl))
+          lsl(1:3,nl) = (gn / b2) * bv(1:3)
+          lexp(nl) = exp(pex(kAtom,lAtom))
+          lt(nl) = 0.0_wp
+          lsj(1:3,nl) = 0.0_wp
+          lsk(1:3,nl) = 0.0_wp
+        End Do
+        if (nl .eq. 0) cycle
+        hjj = 0.0_wp
+        hkk = 0.0_wp
+        hjk = 0.0_wp
         Do iin = 1,nnb(kAtom)            !> iAtom within the cutoff of kAtom and jAtom
           iAtom = nb(iin,kAtom)
           If (iAtom .eq. jAtom) cycle
@@ -595,70 +642,107 @@ contains
           av(2) = fv(3) * gv(1) - fv(1) * gv(3)
           av(3) = fv(1) * gv(2) - fv(2) * gv(1)
           a2 = av(1)**2 + av(2)**2 + av(3)**2
-          pijk = pex(iAtom,jAtom) + pex(jAtom,kAtom)
+          ei = rkt * exp(pex(iAtom,jAtom) + pex(jAtom,kAtom))
           ci = sqrt(f2) / a2
           cfa = fg / a2
-          Do lin = 1,nnb(iAtom)          !> lAtom within the cutoff of iAtom, kAtom and jAtom
+          si(1:3) = -ci * av(1:3)
+          ti = 0.0_wp
+          tsj(1:3) = 0.0_wp
+          tsk(1:3) = 0.0_wp
+          Do lin = 1,nnb(iAtom)          !> lAtom within the cutoff of iAtom, from the list
             lAtom = nb(lin,iAtom)
-            If (lAtom .eq. jAtom .or. lAtom .eq. kAtom) cycle
-            if (far(lAtom,kAtom)) cycle
-            if (far(lAtom,jAtom)) cycle
-            hv(1:3) = Cart(1:3,lAtom) - Cart(1:3,kAtom)
-            h2 = hv(1)**2 + hv(2)**2 + hv(3)**2
-            hg = hv(1) * gv(1) + hv(2) * gv(2) + hv(3) * gv(3)
-            If (Abs(hg) / Sqrt(h2 * g2) .gt. CosFi_Max) cycle   !> angle j-k-l
-            bv(1) = hv(2) * gv(3) - hv(3) * gv(2)
-            bv(2) = hv(3) * gv(1) - hv(1) * gv(3)
-            bv(3) = hv(1) * gv(2) - hv(2) * gv(1)
-            b2 = bv(1)**2 + bv(2)**2 + bv(3)**2
-            tij = rkt * exp(pijk + pex(kAtom,lAtom))
-            hn = sqrt(h2)
-            cl = gn / b2
-            chb = hg / (b2 * hn)
-            si(1:3) = -ci * av(1:3)
-            sl(1:3) = cl * bv(1:3)
-            sj(1:3) = (ci + cfa / hn) * av(1:3) - chb * bv(1:3)
+            ip = lpos(lAtom)
+            if (ip .eq. 0) cycle
+            tij = ei * lexp(ip)
+            sl(1:3) = lsl(1:3,ip)
+            sj(1:3) = (ci + cfa / lhn(ip)) * av(1:3) - lchb(ip) * lbv(1:3,ip)
             sk(1:3) = -(si(1:3) + sj(1:3) + sl(1:3))
-            call addblk(iAtom,jAtom,tij,si,sj)
-            call addblk(iAtom,kAtom,tij,si,sk)
-            call addblk(iAtom,lAtom,tij,si,sl)
-            call addblk(jAtom,kAtom,tij,sj,sk)
-            call addblk(jAtom,lAtom,tij,sj,sl)
-            call addblk(kAtom,lAtom,tij,sk,sl)
-            call adddiag(iAtom,tij,si)
-            call adddiag(jAtom,tij,sj)
-            call adddiag(kAtom,tij,sk)
-            call adddiag(lAtom,tij,sl)
+            !> (i,l) block
+            if (iAtom .gt. lAtom) then
+              do c1 = 1,3
+                ib = ioff(3 * (iAtom - 1) + c1) + 3 * (lAtom - 1)
+                Hess(ib + 1:ib + 3) = Hess(ib + 1:ib + 3) + (tij * si(c1)) * sl(1:3)
+              end do
+            else
+              do c1 = 1,3
+                ib = ioff(3 * (lAtom - 1) + c1) + 3 * (iAtom - 1)
+                Hess(ib + 1:ib + 3) = Hess(ib + 1:ib + 3) + (tij * sl(c1)) * si(1:3)
+              end do
+            end if
+            vj(1:3) = tij * sj(1:3)
+            vk(1:3) = tij * sk(1:3)
+            ti = ti + tij
+            tsj(1:3) = tsj(1:3) + vj(1:3)
+            tsk(1:3) = tsk(1:3) + vk(1:3)
+            lt(ip) = lt(ip) + tij
+            lsj(1:3,ip) = lsj(1:3,ip) + vj(1:3)
+            lsk(1:3,ip) = lsk(1:3,ip) + vk(1:3)
+            do c1 = 1,3
+              hjj(1:3,c1) = hjj(1:3,c1) + vj(1:3) * sj(c1)
+              hkk(1:3,c1) = hkk(1:3,c1) + vk(1:3) * sk(c1)
+              hjk(1:3,c1) = hjk(1:3,c1) + vj(1:3) * sk(c1)
+            end do
           End Do
+          if (ti .ne. 0.0_wp) then
+            call adddiag(iAtom,ti,si)
+            call addouter(iAtom,jAtom,si,tsj)
+            call addouter(iAtom,kAtom,si,tsk)
+          end if
+        End Do
+        call addsym(jAtom,hjj)
+        call addsym(kAtom,hkk)
+        call addouter3(jAtom,kAtom,hjk)            !> jAtom > kAtom
+        Do ip = 1,nl
+          lAtom = llst(ip)
+          lpos(lAtom) = 0
+          if (lt(ip) .eq. 0.0_wp) cycle
+          sl(1:3) = lsl(1:3,ip)
+          call adddiag(lAtom,lt(ip),sl)
+          call addouter(jAtom,lAtom,lsj(1:3,ip),sl)
+          call addouter(kAtom,lAtom,lsk(1:3,ip),sl)
         End Do
       End Do
     End Do
     Return
 
   contains
-    subroutine addblk(ka,kb,t,u,v)
-      !> Hess(block ka, block kb) += t * u v^T for atoms ka /= kb, in packed storage
+    subroutine addouter(ka,kb,u,v)
+      !> Hess(block ka, block kb) += u v^T for atoms ka /= kb, in packed storage
       integer,intent(in) :: ka,kb
-      real(wp),intent(in) :: t,u(3),v(3)
-      integer :: c1,c2,p,base
+      real(wp),intent(in) :: u(3),v(3)
+      integer :: c1,base
       if (ka .gt. kb) then
         do c1 = 1,3
-          p = 3 * (ka - 1) + c1
-          base = p * (p - 1) / 2 + 3 * (kb - 1)
-          do c2 = 1,3
-            Hess(base + c2) = Hess(base + c2) + t * u(c1) * v(c2)
-          end do
+          base = ioff(3 * (ka - 1) + c1) + 3 * (kb - 1)
+          Hess(base + 1:base + 3) = Hess(base + 1:base + 3) + u(c1) * v(1:3)
         end do
       else
-        do c2 = 1,3
-          p = 3 * (kb - 1) + c2
-          base = p * (p - 1) / 2 + 3 * (ka - 1)
-          do c1 = 1,3
-            Hess(base + c1) = Hess(base + c1) + t * u(c1) * v(c2)
-          end do
+        do c1 = 1,3
+          base = ioff(3 * (kb - 1) + c1) + 3 * (ka - 1)
+          Hess(base + 1:base + 3) = Hess(base + 1:base + 3) + v(c1) * u(1:3)
         end do
       end if
-    end subroutine addblk
+    end subroutine addouter
+    subroutine addouter3(ka,kb,m)
+      !> Hess(block ka, block kb) += m for atoms ka > kb, in packed storage
+      integer,intent(in) :: ka,kb
+      real(wp),intent(in) :: m(3,3)
+      integer :: c1,base
+      do c1 = 1,3
+        base = ioff(3 * (ka - 1) + c1) + 3 * (kb - 1)
+        Hess(base + 1:base + 3) = Hess(base + 1:base + 3) + m(c1,1:3)
+      end do
+    end subroutine addouter3
+    subroutine addsym(ka,m)
+      !> lower triangle of Hess(block ka, block ka) += m (symmetric), in packed storage
+      integer,intent(in) :: ka
+      real(wp),intent(in) :: m(3,3)
+      integer :: c1,base
+      do c1 = 1,3
+        base = ioff(3 * (ka - 1) + c1) + 3 * (ka - 1)
+        Hess(base + 1:base + c1) = Hess(base + 1:base + c1) + m(c1,1:c1)
+      end do
+    end subroutine addsym
     subroutine adddiag(ka,t,u)
       !> lower triangle of Hess(block ka, block ka) += t * u u^T, in packed storage
       integer,intent(in) :: ka
