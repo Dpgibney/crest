@@ -203,12 +203,12 @@ contains  !> MODULE PROCEDURES START HERE
         end if
       end if
 
-!>--- ANC generation (requires blowup)
+!>--- ANC generation (requires blowup). Only the upper triangle is set, the
+!>    eigensolver in OPT%new (dsyevd with uplo 'U') does not read the lower one.
       k = 0
       do i = 1,nat3
         do j = 1,i
           k = k+1
-          h(i,j) = hess(k)
           h(j,i) = hess(k)
         end do
       end do
@@ -387,7 +387,8 @@ contains  !> MODULE PROCEDURES START HERE
       gnold = gnorm
       eold = energy
 !>--- calc predicted energy change based on E = E0 + delta * G + delta^2 * H
-      if (ii > 1) then
+!>    (only printed; a product with the full Hessian)
+      if (ii > 1.and.pr) then
         call prdechng(OPT%nvar,gold,displ,OPT%hess,depred)
       end if
 
@@ -475,7 +476,8 @@ contains  !> MODULE PROCEDURES START HERE
 !>--- Hessian update, but only after first iteration (ii > 1)
         select case (iupdat)
         case (0)
-          call bfgs(OPT%nvar,gnorm,gint,gold,displ,OPT%hess)
+          !> also writes the single precision Hessian of the RF problem below
+          call bfgs_sp(OPT%nvar,gnorm,gint,gold,displ,OPT%hess,Aaug(1:npvar))
         case (1)
           call powell(OPT%nvar,gnorm,gint,gold,displ,OPT%hess)
         case (2)
@@ -501,7 +503,9 @@ contains  !> MODULE PROCEDURES START HERE
 !>     Aaug    Uaug       Uaug
 
 !>--- first, augment Hessian by gradient, everything packed, no blowup
-      Aaug(1:npvar) = real(OPT%hess(1:npvar),sp)
+      if (.not.(ii > 1.and.iupdat == 0)) then
+        Aaug(1:npvar) = real(OPT%hess(1:npvar),sp)
+      end if
       Aaug(npvar+1:npvar1-1) = real(gint(1:OPT%nvar),sp)
       Aaug(npvar1) = 0.0_sp
 

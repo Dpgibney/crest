@@ -20,9 +20,10 @@
 ! under the Open-source software LGPL-3.0 Licencse.
 !================================================================================!
 module hessupdate_module
-  use iso_fortran_env,only:wp => real64
+  use iso_fortran_env,only:wp => real64,sp => real32
 
   public :: bfgs
+  public :: bfgs_sp
   public :: powell
   public :: sr1
   public :: bofill
@@ -37,6 +38,44 @@ contains  !> MODULE PROCEDURES START HERE
   subroutine bfgs(nat3,gnorm,grad,grado,dx,hess)
 !**************************************************************************
 !* subroutine bfgs
+!* BFGS update of the Hessian matrix, see bfgs_core
+!**************************************************************************
+    implicit none
+    integer,intent(in) :: nat3
+    real(wp),intent(in) :: grad(nat3)
+    real(wp),intent(in) :: grado(nat3)
+    real(wp),intent(in) :: dx(nat3)
+    real(wp),intent(in) :: gnorm
+    real(wp),intent(inout) :: hess(nat3*(nat3+1)/2)
+    real(sp) :: hdum(1)
+    call bfgs_core(nat3,gnorm,grad,grado,dx,hess,.false.,hdum)
+  end subroutine bfgs
+
+!========================================================================================!
+
+  subroutine bfgs_sp(nat3,gnorm,grad,grado,dx,hess,hsp)
+!**************************************************************************
+!* subroutine bfgs_sp
+!* BFGS update of the Hessian matrix as in bfgs. The updated Hessian is
+!* also returned in single precision (hsp = real(hess,sp)), written in
+!* the same pass as the update.
+!**************************************************************************
+    implicit none
+    integer,intent(in) :: nat3
+    real(wp),intent(in) :: grad(nat3)
+    real(wp),intent(in) :: grado(nat3)
+    real(wp),intent(in) :: dx(nat3)
+    real(wp),intent(in) :: gnorm
+    real(wp),intent(inout) :: hess(nat3*(nat3+1)/2)
+    real(sp),intent(out) :: hsp(nat3*(nat3+1)/2)
+    call bfgs_core(nat3,gnorm,grad,grado,dx,hess,.true.,hsp)
+  end subroutine bfgs_sp
+
+!========================================================================================!
+
+  subroutine bfgs_core(nat3,gnorm,grad,grado,dx,hess,copy,hsp)
+!**************************************************************************
+!* subroutine bfgs_core
 !* Performs BFGS update of Hessian matrix
 !*
 !*   Hₖ = Hₖ₋₁ + ΔHᵇᶠᵍˢ
@@ -53,6 +92,8 @@ contains  !> MODULE PROCEDURES START HERE
 !* grado = gradient one cycle before ( gₖ₋₁ )
 !* dx    = displ = Δx = xₖ - xₖ₋₁  ; k=cycle
 !* hess        = Hessian matrix (Hₖ₋₁) on In- and updated Hessian (Hₖ) on Output
+!* copy        = if true, hsp is set to the updated Hessian in single precision
+!* hsp         = single precision copy of the updated Hessian (only if copy)
 !**************************************************************************
     implicit none
 
@@ -64,6 +105,8 @@ contains  !> MODULE PROCEDURES START HERE
     real(wp),intent(in) :: gnorm
     !> Output:
     real(wp),intent(inout) :: hess(nat3*(nat3+1)/2)
+    logical,intent(in) :: copy
+    real(sp),intent(inout) :: hsp(*)
     !> Local:
     integer  :: i,j,ij,ii
     real(wp),allocatable :: dg(:),Hdx(:)
@@ -96,9 +139,9 @@ contains  !> MODULE PROCEDURES START HERE
 
     if (dgdx > thrs.and.dxHdx > thrs) then
       !$omp parallel default(none) &
-      !$omp shared(nat3,idgdx,idxHdx,dg,Hdx) &
+      !$omp shared(nat3,idgdx,idxHdx,dg,Hdx,copy) &
       !$omp private(i,j,ii,ij,dgdgdx,HdxdxHdx,dHBFGS) &
-      !$omp shared(hess)
+      !$omp shared(hess,hsp)
       !$omp do
       do i = 1,nat3
         !> Hessian index mapping
@@ -110,19 +153,30 @@ contains  !> MODULE PROCEDURES START HERE
         !> calculate HdxdxHdx = (Hₖ₋₁ * Δx) / (Δxᵀ * Hₖ₋₁ * Δx) (first index)
         HdxdxHdx = Hdx(i)*idxHdx
 
-        do j = 1,i
-          !> Hessian index mapping
-          ij = ii+j
+        if (copy) then
+          do j = 1,i
+            ij = ii+j
+            dHBFGS = dg(j)*dgdgdx-Hdx(j)*HdxdxHdx
+            hess(ij) = hess(ij)+dHBFGS
+            hsp(ij) = real(hess(ij),sp)
+          end do
+        else
+          do j = 1,i
+            !> Hessian index mapping
+            ij = ii+j
 
-          !> calculate Hessian elements of ΔHᵇᶠᵍˢ (second indices)
-          dHBFGS = dg(j)*dgdgdx-Hdx(j)*HdxdxHdx
+            !> calculate Hessian elements of ΔHᵇᶠᵍˢ (second indices)
+            dHBFGS = dg(j)*dgdgdx-Hdx(j)*HdxdxHdx
 
-          !> calculate updated Hessian Hₖ
-          hess(ij) = hess(ij)+dHBFGS
-        end do
+            !> calculate updated Hessian Hₖ
+            hess(ij) = hess(ij)+dHBFGS
+          end do
+        end if
       end do
       !$omp end do
       !$omp end parallel
+    else if (copy) then
+      hsp(1:nat3*(nat3+1)/2) = real(hess(:),sp)
     end if
 
     !> limit diagonal to (thr=0.01 slightly better than thr=0.001)
@@ -130,6 +184,7 @@ contains  !> MODULE PROCEDURES START HERE
     do i = 1,nat3
       ij = ij+i
       if (abs(hess(ij)) .lt. thr) hess(ij) = thr
+      if (copy) hsp(ij) = real(hess(ij),sp)
     end do
 
     !> deallocate
@@ -137,7 +192,7 @@ contains  !> MODULE PROCEDURES START HERE
     if (allocated(dg)) deallocate (dg)
 
     return
-  end subroutine bfgs
+  end subroutine bfgs_core
 
 !========================================================================================!
 

@@ -213,8 +213,9 @@ subroutine generate_anc_blowup(self,xyz,hess,pr,linear,fail)
    lwork  = 1 + 6*self%n3 + 2*self%n3**2
    liwork = 8 * self%n3
 
-   allocate(iwork(liwork), source = 0 )
-   allocate(aux(lwork), source = 0.0_wp )
+   !> workspace only, 2*n3**2 reals: not zeroed
+   allocate(iwork(liwork))
+   allocate(aux(lwork))
 
    call dsyevd('V','U',self%n3,hess,self%n3,self%eigv, &
       &        aux,lwork,iwork,liwork,info)
@@ -242,7 +243,8 @@ subroutine generate_anc_blowup(self,xyz,hess,pr,linear,fail)
 
    fail = .true.
    get_anc: do itry = 1, maxtry
-      self%B = 0.0_wp
+      !> B is not zeroed: a successful pass sets all of its first self%nvar
+      !> columns, the others are never used and stay zero from the allocation
       self%hess = 0.0_wp
       nvar = 0
       ! take largest (positive) first
