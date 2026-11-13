@@ -264,12 +264,25 @@ contains  !> MODULE PROCEDURES START HERE
       !!$omp parallel &
       !!$omp shared(calc%cons,mol,n,energy,gradient) &
       !!$omp private(efix,i,calc%grdfix)
+      !> calc%grdfix is kept zero between constraints. Constraints that act on a few
+      !> atoms only (e.g. the automatic bond constraints of GFN-FF searches) write and
+      !> add just those entries, so that their cost does not grow with the system size.
       do i = 1,calc%nconstraints
         efix = 0.0_wp
-        calc%grdfix = 0.0_wp
         if (calc%nfreeze > 0) then
           call calc%cons(i)%addfreeze(calc%freezelist)
         end if
+        if (calc%cons(i)%type >= 0.and.constraint_is_local(calc%cons(i))) then
+          call calc_constraint_sparse(mol%nat,mol%xyz,calc%cons(i),efix,calc%grdfix)
+          energy = energy+efix
+          do j = 1,calc%cons(i)%n
+            k = calc%cons(i)%atms(j)
+            gradient(1:3,k) = gradient(1:3,k)+calc%grdfix(1:3,k)
+            calc%grdfix(1:3,k) = 0.0_wp
+          end do
+          cycle
+        end if
+        calc%grdfix = 0.0_wp
         if (calc%cons(i)%type >= 0) then
           !>--- structural constraints
           call calc_constraint(mol%nat,mol%xyz,calc%cons(i),efix,calc%grdfix)
@@ -288,6 +301,7 @@ contains  !> MODULE PROCEDURES START HERE
         energy = energy+efix
         gradient = gradient+calc%grdfix
         !!$omp end critical
+        calc%grdfix = 0.0_wp
       end do
       !!$omp end parallel
     end if

@@ -120,6 +120,7 @@ module constraints
   !=====================================================!
 
   public :: calc_constraint
+  public :: constraint_is_local,calc_constraint_sparse
 
 !========================================================================================!
 !========================================================================================!
@@ -311,6 +312,62 @@ contains  !>--- Module routines start here
 
     return
   end subroutine calc_constraint
+
+!========================================================================================!
+
+  function constraint_is_local(constr) result(local)
+!*****************************************************
+!* .true. if the constraint depends only on the
+!* constr%n distinct atoms listed in constr%atms,
+!* and its gradient is written only for those atoms
+!* (bond, bondrange, angle and dihedral constraints).
+!* calc_constraint_sparse() can be used for these.
+!*****************************************************
+    implicit none
+    type(constraint),intent(in) :: constr
+    logical :: local
+    integer :: i
+    local = .false.
+    select case (constr%type)
+    case (bond,bondrange,angle,dihedral)
+      if (.not.allocated(constr%atms)) return
+      if (size(constr%atms) < constr%n) return
+      do i = 2,constr%n
+        if (any(constr%atms(1:i-1) == constr%atms(i))) return
+      end do
+      local = .true.
+    end select
+  end function constraint_is_local
+
+  subroutine calc_constraint_sparse(n,xyz,constr,energy,grd)
+!*****************************************************
+!* As calc_constraint, for a constraint with
+!* constraint_is_local(constr) = .true.: grd must be
+!* zero for the atoms in constr%atms on entry, and
+!* only those entries are written, so that the cost
+!* does not grow with the number of atoms n.
+!*****************************************************
+    implicit none
+    integer,intent(in) :: n
+    real(wp),intent(in) :: xyz(3,n)
+    type(constraint) :: constr
+    real(wp),intent(out) :: energy
+    real(wp),intent(inout) :: grd(3,n)
+
+    energy = 0.0_wp
+    if (.not.constr%active) return
+
+    select case (constr%type)
+    case (bond)
+      call bond_constraint(n,xyz,constr,energy,grd)
+    case (angle)
+      call angle_constraint(n,xyz,constr,energy,grd)
+    case (dihedral)
+      call dihedral_constraint(n,xyz,constr,energy,grd)
+    case (bondrange)
+      call bondrange_constraint(n,xyz,constr,energy,grd)
+    end select
+  end subroutine calc_constraint_sparse
 
 !========================================================================================!
 !========================================================================================!
@@ -554,14 +611,14 @@ contains  !>--- Module routines start here
     type(constraint) :: constr
 
     real(wp),intent(out) :: energy
-    real(wp),intent(out) :: grd(3,n)
+    real(wp),intent(inout) :: grd(3,n)  !> zero on entry, at least for the atoms in constr%atms
     integer :: iat,jat
     real(wp) :: a,b,c,x
     real(wp) :: dist,ref,k,dum
     real(wp) :: T,beta
 
     energy = 0.0_wp
-    grd = 0.0_wp
+    !> grd is not zeroed here: only the entries of the atoms in constr%atms are written
 
     if (constr%n /= 2) return
 
@@ -641,7 +698,7 @@ contains  !>--- Module routines start here
     type(constraint) :: constr
 
     real(wp),intent(out) :: energy
-    real(wp),intent(out) :: grd(3,n)
+    real(wp),intent(inout) :: grd(3,n)  !> zero on entry, at least for the atoms in constr%atms
     integer :: iat,jat
     real(wp) :: a,b,c,x
     real(wp) :: dist,ref,k,dum
@@ -650,7 +707,7 @@ contains  !>--- Module routines start here
     real(wp) :: dr(3)
 
     energy = 0.0_wp
-    grd = 0.0_wp
+    !> grd is not zeroed here: only the entries of the atoms in constr%atms are written
 
     if (constr%n /= 2) return
 
@@ -775,7 +832,7 @@ contains  !>--- Module routines start here
     real(wp),intent(in) :: xyz(3,n)
     type(constraint) :: constr
     real(wp),intent(out) :: energy
-    real(wp),intent(out) :: grd(3,n)
+    real(wp),intent(inout) :: grd(3,n)  !> zero on entry, at least for the atoms in constr%atms
     integer :: i,iat,jat,kat
     real(wp) :: A(3),B(3),C(3)
     real(wp) :: r1(3),r2(3)
@@ -784,7 +841,7 @@ contains  !>--- Module routines start here
     real(wp) :: dadA(3),dadB(3),dadC(3)
 
     energy = 0.0_wp
-    grd = 0.0_wp
+    !> grd is not zeroed here: only the entries of the atoms in constr%atms are written
 
     if (constr%n /= 3) return
     if (.not.allocated(constr%atms)) return
@@ -944,7 +1001,7 @@ contains  !>--- Module routines start here
     real(wp),intent(in) :: xyz(3,n)
     type(constraint) :: constr
     real(wp),intent(out) :: energy
-    real(wp),intent(out) :: grd(3,n)
+    real(wp),intent(inout) :: grd(3,n)  !> zero on entry, at least for the atoms in constr%atms
     integer :: i,iat,jat,kat,lat
     real(wp) :: A(3),B(3),C(3),D(3)
     real(wp) :: N1(3),N2(3),Nzero(3)
@@ -956,7 +1013,7 @@ contains  !>--- Module routines start here
     real(wp) :: dDdA(3),dDdB(3),dDdC(3),dDdD(3)
 
     energy = 0.0_wp
-    grd = 0.0_wp
+    !> grd is not zeroed here: only the entries of the atoms in constr%atms are written
 
     if (constr%n /= 4) return
     if (.not.allocated(constr%atms)) return
