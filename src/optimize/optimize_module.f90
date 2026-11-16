@@ -111,6 +111,10 @@ contains  !> MODULE PROCEDURES START HERE
       write (ich,'(a)') 'ANCOPT'
     case ( 1)
       write (ich,'(a)') 'L-BFGS'
+      if (.not.lbfgs_available(calc)) then
+        write (ich,'(1x,a)') '(not available with frozen atoms, exact_rf or a Hessian update '// &
+        &  'other than BFGS: ANCOPT is used instead)'
+      end if
     case ( 2)
       write (ich,'(a)') 'RFO'
     case (-1)

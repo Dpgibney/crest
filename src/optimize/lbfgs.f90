@@ -48,6 +48,7 @@ module lbfgs_module
   private
 
   public :: lbfgsopt
+  public :: lbfgs_available
 
   !> The subspace of the RF step grows until the residual of the step is below
   !> rftol*|g| or it has kmaxdim vectors
@@ -81,6 +82,20 @@ module lbfgs_module
 !========================================================================================!
 contains  !> MODULE PROCEDURES START HERE
 !========================================================================================!
+!========================================================================================!
+
+  function lbfgs_available(calc) result(yes)
+!*************************************************************************
+!> Settings this engine does not implement: frozen atoms, the exact RF
+!> solver and Hessian updates other than BFGS. lbfgsopt passes such
+!> optimizations (and linear molecules) on to ANCOPT.
+!*************************************************************************
+    implicit none
+    type(calcdata),intent(in) :: calc
+    logical :: yes
+    yes = (calc%nfreeze .le. 0).and.(calc%iupdat == 0).and.(.not.calc%exact_rf)
+  end function lbfgs_available
+
 !========================================================================================!
 
   subroutine lbfgsopt(mol,calc,etot,grd,pr,wr,iostatus)
@@ -131,8 +146,9 @@ contains  !> MODULE PROCEDURES START HERE
 !>--- cases not covered here are passed on to ANCOPT
     call axis(mol%nat,mol%at,mol%xyz,rot,dumi)
     linear = (rot(3) .lt. 1.d-10).or.(mol%nat == 2)
-    if (linear.or.calc%nfreeze .gt. 0.or.nat .lt. 3) then
-      if (pr) write (*,'(1x,a)') 'linear molecule or frozen atoms: using ANCOPT'
+    if (linear.or.nat .lt. 3.or..not.lbfgs_available(calc)) then
+      if (pr) write (*,'(1x,a)') 'L-BFGS engine not available here (linear molecule, frozen atoms, '// &
+      &  'exact_rf or a Hessian update other than BFGS): using ANCOPT'
       call ancopt(mol,calc,etot,grd,pr,wr,iostatus)
       return
     end if
