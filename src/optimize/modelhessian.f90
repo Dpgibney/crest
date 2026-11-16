@@ -188,6 +188,12 @@ contains
     real(wp) :: tthr !> torsion terms with a smaller force constant are skipped (mhset%tthr)
     integer :: nl,ip,ib,c1
     integer,allocatable :: ioff(:),lpos(:),llst(:)
+    !> pair tables for the bending and torsion terms (pairs within the cutoff):
+    !> squared distance, distance and exp(pex)
+    real(wp),allocatable :: d2t(:,:),d1t(:,:),expp(:,:)
+    real(wp) :: gamt(3,3),hst(3,3),fvdw,gvdw,hf,emi,rmii,rmji,fi,fj,ui(3),uj(3),wm(3),wi(3)
+    real(wp),allocatable :: lrhn(:)
+    real(wp) :: cmax2
     real(wp),allocatable :: lhn(:),lchb(:),lexp(:),lt(:),lbv(:,:),lsl(:,:),lsj(:,:),lsk(:,:)
 
     Real(wp) :: Cart(3,nAtoms),rij(3),rjk(3),rkl(3), &
@@ -268,129 +274,105 @@ contains
 !
 !     Hessian for tension
 !
+!     The vdW correction of a pair is the Hessian of a function of the distance,
+!     fvdw * r r^T + gvdw * 1 (getvdwfg), so it is evaluated once per pair instead of
+!     element by element (getvdwxx, getvdwxy: six calls with one exponential each).
+!     exp(alpha*r0**2) only depends on the rows of the two atoms.
+    allocate (ioff(3 * nAtoms))
+    do i = 1,3 * nAtoms
+      ioff(i) = i * (i - 1) / 2
+    end do
+    do kr = 1,3
+      do lr = 1,3
+        gamt(kr,lr) = rkr * Exp(aAv(kr,lr) * rAv(kr,lr)**2)
+      end do
+    end do
     Do kAtom = 1,nAtoms
       kr = iTabRow(iANr(kAtom))
-!        If (kr.eq.0) Go To 5
 
       Do lAtom = 1,kAtom - 1
         lr = iTabRow(iANr(lAtom))
-!           If (lr.eq.0) Go To 10
         xkl = Cart(1,kAtom) - Cart(1,lAtom)
         ykl = Cart(2,kAtom) - Cart(2,lAtom)
         zkl = Cart(3,kAtom) - Cart(3,lAtom)
         rkl2 = xkl**2 + ykl**2 + zkl**2
-        r0 = rAv(kr,lr)
         alpha = aAv(kr,lr)
 
-!cccccc VDWx ccccccccccccccccccccccccccccccccc
         c6k = c6(iANr(katom))
         c6l = c6(iANr(latom))
         c66 = sqrt(c6k * c6l)
         Rv = (vander(iANr(katom)) + vander(iANr(latom))) / bohr
+        call getvdwfg(rkl2,c66,s6,Rv,fvdw,gvdw)
 
-        call getvdwxx(xkl,ykl,zkl,c66,s6,Rv,vdw(1,1))
-        call getvdwxy(xkl,ykl,zkl,c66,s6,Rv,vdw(1,2))
-        call getvdwxy(xkl,zkl,ykl,c66,s6,Rv,vdw(1,3))
-        call getvdwxx(ykl,xkl,zkl,c66,s6,Rv,vdw(2,2))
-        call getvdwxy(ykl,zkl,xkl,c66,s6,Rv,vdw(2,3))
-        call getvdwxx(zkl,xkl,ykl,c66,s6,Rv,vdw(3,3))
-!cccccc Ende VDWx ccccccccccccccccccccccccccccccc
-
-        gamma = rkr * Exp(alpha * r0**2)
-! not better: *sqrt(abs(wb(kAtom,lAtom)))
-        gmm = gamma * Exp(-alpha * rkl2)
-        Hxx = gmm * xkl * xkl / rkl2 - vdw(1,1)
-        Hxy = gmm * xkl * ykl / rkl2 - vdw(1,2)
-        Hxz = gmm * xkl * zkl / rkl2 - vdw(1,3)
-        Hyy = gmm * ykl * ykl / rkl2 - vdw(2,2)
-        Hyz = gmm * ykl * zkl / rkl2 - vdw(2,3)
-        Hzz = gmm * zkl * zkl / rkl2 - vdw(3,3)
-
-!
-        Hess(Ind(1,kAtom,1,kAtom)) = Hess(Ind(1,kAtom,1,kAtom)) + Hxx
-        Hess(Ind(2,kAtom,1,kAtom)) = Hess(Ind(2,kAtom,1,kAtom)) + Hxy
-        Hess(Ind(2,kAtom,2,kAtom)) = Hess(Ind(2,kAtom,2,kAtom)) + Hyy
-        Hess(Ind(3,kAtom,1,kAtom)) = Hess(Ind(3,kAtom,1,kAtom)) + Hxz
-        Hess(Ind(3,kAtom,2,kAtom)) = Hess(Ind(3,kAtom,2,kAtom)) + Hyz
-        Hess(Ind(3,kAtom,3,kAtom)) = Hess(Ind(3,kAtom,3,kAtom)) + Hzz
-!
-        Hess(Ind(1,kAtom,1,lAtom)) = Hess(Ind(1,kAtom,1,lAtom)) - Hxx
-        Hess(Ind(1,kAtom,2,lAtom)) = Hess(Ind(1,kAtom,2,lAtom)) - Hxy
-        Hess(Ind(1,kAtom,3,lAtom)) = Hess(Ind(1,kAtom,3,lAtom)) - Hxz
-        Hess(Ind(2,kAtom,1,lAtom)) = Hess(Ind(2,kAtom,1,lAtom)) - Hxy
-        Hess(Ind(2,kAtom,2,lAtom)) = Hess(Ind(2,kAtom,2,lAtom)) - Hyy
-        Hess(Ind(2,kAtom,3,lAtom)) = Hess(Ind(2,kAtom,3,lAtom)) - Hyz
-        Hess(Ind(3,kAtom,1,lAtom)) = Hess(Ind(3,kAtom,1,lAtom)) - Hxz
-        Hess(Ind(3,kAtom,2,lAtom)) = Hess(Ind(3,kAtom,2,lAtom)) - Hyz
-        Hess(Ind(3,kAtom,3,lAtom)) = Hess(Ind(3,kAtom,3,lAtom)) - Hzz
-!
-        Hess(Ind(1,lAtom,1,lAtom)) = Hess(Ind(1,lAtom,1,lAtom)) + Hxx
-        Hess(Ind(2,lAtom,1,lAtom)) = Hess(Ind(2,lAtom,1,lAtom)) + Hxy
-        Hess(Ind(2,lAtom,2,lAtom)) = Hess(Ind(2,lAtom,2,lAtom)) + Hyy
-        Hess(Ind(3,lAtom,1,lAtom)) = Hess(Ind(3,lAtom,1,lAtom)) + Hxz
-        Hess(Ind(3,lAtom,2,lAtom)) = Hess(Ind(3,lAtom,2,lAtom)) + Hyz
-        Hess(Ind(3,lAtom,3,lAtom)) = Hess(Ind(3,lAtom,3,lAtom)) + Hzz
-!
-10      Continue
+        gmm = gamt(kr,lr) * Exp(-alpha * rkl2)
+        hf = gmm / rkl2 - fvdw
+        hst(1,1) = hf * xkl * xkl - gvdw
+        hst(2,1) = hf * xkl * ykl
+        hst(3,1) = hf * xkl * zkl
+        hst(2,2) = hf * ykl * ykl - gvdw
+        hst(3,2) = hf * ykl * zkl
+        hst(3,3) = hf * zkl * zkl - gvdw
+        hst(1,2) = hst(2,1)
+        hst(1,3) = hst(3,1)
+        hst(2,3) = hst(3,2)
+        call addsym(kAtom,hst)
+        call addouter3(kAtom,lAtom,-hst)       !> kAtom > lAtom
+        call addsym(lAtom,hst)
       End Do
+    End Do
 
-5     Continue
+!     Squared distance, distance and exp(alpha*(r0**2 - r**2)) of all pairs within the
+!     cutoff, used by the bending and torsion terms below.
+    allocate (pex(nAtoms,nAtoms),d2t(nAtoms,nAtoms),d1t(nAtoms,nAtoms),expp(nAtoms,nAtoms))
+    Do jAtom = 1,nAtoms
+      jr = iTabRow(iANr(jAtom))
+      Do kin = 1,nnb(jAtom)
+        kAtom = nb(kin,jAtom)
+        kr = iTabRow(iANr(kAtom))
+        dv(1:3) = Cart(1:3,jAtom) - Cart(1:3,kAtom)
+        d2t(kAtom,jAtom) = dv(1)**2 + dv(2)**2 + dv(3)**2
+        d1t(kAtom,jAtom) = sqrt(d2t(kAtom,jAtom))
+        pex(kAtom,jAtom) = aAv(jr,kr) * (rAv(jr,kr)**2 - d2t(kAtom,jAtom))
+        expp(kAtom,jAtom) = exp(pex(kAtom,jAtom))
+      End Do
     End Do
 
 !
 !     Hessian for bending
 !
+!     The force constant of the triple is rkf*exp(p_mi)*exp(p_mj) with the pair
+!     exponentials tabulated above (was one exponential per triple), the distances come
+!     from the tables as well, and the blocks of gij*s s^T are added with their packed
+!     offsets instead of one Ind() per element.
     Do mAtom = 1,nAtoms
-      mr = iTabRow(iANr(mAtom))
-!        If (mr.eq.0) Go To 20
       Do iin = 1,nnb(mAtom)        !> iAtom /= mAtom within the cutoff of mAtom
         iAtom = nb(iin,mAtom)
-        ir = iTabRow(iANr(iAtom))
-!          If (ir.eq.0) Go To 30
-!          if(wb(iatom,matom).lt.wthr) cycle
+        xmi = (Cart(1,iAtom) - Cart(1,mAtom))
+        ymi = (Cart(2,iAtom) - Cart(2,mAtom))
+        zmi = (Cart(3,iAtom) - Cart(3,mAtom))
+        rmi2 = d2t(iAtom,mAtom)
+        rmi = d1t(iAtom,mAtom)
+        emi = rkf * expp(iAtom,mAtom)
         Do jin = 1,nnb(iAtom)       !> jAtom < iAtom within the cutoff of iAtom
           jAtom = nb(jin,iAtom)
           if (jAtom .ge. iAtom) exit
           If (jAtom .eq. mAtom) Go To 40
-          jr = iTabRow(iANr(jAtom))
-!           If (jr.eq.0) Go To 40
           if (far(jatom,matom)) cycle
-!           if(wb(jatom,iatom).lt.wthr) cycle
-!           if(wb(jatom,matom).lt.wthr) cycle
-
-          xmi = (Cart(1,iAtom) - Cart(1,mAtom))
-          ymi = (Cart(2,iAtom) - Cart(2,mAtom))
-          zmi = (Cart(3,iAtom) - Cart(3,mAtom))
-          rmi2 = xmi**2 + ymi**2 + zmi**2
-          rmi = sqrt(rmi2)
-          r0mi = rAv(mr,ir)
-          ami = aAv(mr,ir)
 !
           xmj = (Cart(1,jAtom) - Cart(1,mAtom))
           ymj = (Cart(2,jAtom) - Cart(2,mAtom))
           zmj = (Cart(3,jAtom) - Cart(3,mAtom))
-          rmj2 = xmj**2 + ymj**2 + zmj**2
-          rmj = sqrt(rmj2)
-          r0mj = rAv(mr,jr)
-          amj = aAv(mr,jr)
+          rmj2 = d2t(jAtom,mAtom)
+          rmj = d1t(jAtom,mAtom)
 !
 !---------- Test if zero angle
 !
-          Test = xmi * xmj + ymi * ymj + zmi * zmj
-          Test = Test / (rmi * rmj)
+          rmidotrmj = xmi * xmj + ymi * ymj + zmi * zmj
+          Test = rmidotrmj / (rmi * rmj)
           If (Test .eq. One) Go To 40
 !
-          xij = (Cart(1,jAtom) - Cart(1,iAtom))
-          yij = (Cart(2,jAtom) - Cart(2,iAtom))
-          zij = (Cart(3,jAtom) - Cart(3,iAtom))
-          rij2 = xij**2 + yij**2 + zij**2
-          rrij = sqrt(rij2)
-!
-          alpha = rkf * exp((ami * r0mi**2 + amj * r0mj**2))
-!
-          r = sqrt(rmj2 + rmi2)
-          gij = alpha * exp(-(ami * rmi2 + amj * rmj2))
-!           Write (*,*) ' gij=',gij
+          rrij = d1t(jAtom,iAtom)
+          gij = emi * expp(jAtom,mAtom)
           rL2 = (ymi * zmj - zmi * ymj)**2 + (zmi * xmj - xmi * zmj)**2 + &
    &         (xmi * ymj - ymi * xmj)**2
 !hjw modified
@@ -403,68 +385,32 @@ contains
           if ((rmj .gt. rZero) .and. (rmi .gt. rZero) .and. &
    &                                (rrij .gt. rZero)) Then
             SinPhi = rL / (rmj * rmi)
-            rmidotrmj = xmi * xmj + ymi * ymj + zmi * zmj
-            CosPhi = rmidotrmj / (rmj * rmi)
+            CosPhi = Test
 !
 !-------------None linear case
 !
             If (SinPhi .gt. rZero) Then
-!               Write (*,*) ' None linear case'
-              si(1) = (xmi / rmi * cosphi - xmj / rmj) / (rmi * sinphi)
-              si(2) = (ymi / rmi * cosphi - ymj / rmj) / (rmi * sinphi)
-              si(3) = (zmi / rmi * cosphi - zmj / rmj) / (rmi * sinphi)
-              sj(1) = (cosphi * xmj / rmj - xmi / rmi) / (rmj * sinphi)
-              sj(2) = (cosphi * ymj / rmj - ymi / rmi) / (rmj * sinphi)
-              sj(3) = (cosphi * zmj / rmj - zmi / rmi) / (rmj * sinphi)
-              sm(1) = -si(1) - sj(1)
-              sm(2) = -si(2) - sj(2)
-              sm(3) = -si(3) - sj(3)
-              Do icoor = 1,3
-                Do jCoor = 1,3
-                  If (mAtom .gt. iAtom) Then
-                    Hess(Ind(icoor,mAtom,jcoor,iAtom)) = &
-  &                        Hess(Ind(icoor,mAtom,jcoor,iAtom)) &
-  &                        + gij * sm(icoor) * si(jcoor)
-                  else
-                    Hess(Ind(icoor,iAtom,jcoor,mAtom)) = &
-   &                        Hess(Ind(icoor,iAtom,jcoor,mAtom)) &
-   &                        + gij * si(icoor) * sm(jcoor)
-                  End If
-                  If (mAtom .gt. jAtom) Then
-                    Hess(Ind(icoor,mAtom,jcoor,jAtom)) = &
- &                        Hess(Ind(icoor,mAtom,jcoor,jAtom)) &
- &                        + gij * sm(icoor) * sj(jcoor)
-                  else
-                    Hess(Ind(icoor,jAtom,jcoor,mAtom)) = &
-   &                        Hess(Ind(icoor,jAtom,jcoor,mAtom)) &
-   &                        + gij * sj(icoor) * sm(jcoor)
-                  End If
-                  If (iAtom .gt. jAtom) Then
-                    Hess(Ind(icoor,iAtom,jcoor,jAtom)) = &
- &                        Hess(Ind(icoor,iAtom,jcoor,jAtom)) &
- &                        + gij * si(icoor) * sj(jcoor)
-                  else
-                    Hess(Ind(icoor,jAtom,jcoor,iAtom)) = &
- &                        Hess(Ind(icoor,jAtom,jcoor,iAtom)) &
- &                        + gij * sj(icoor) * si(jcoor)
-                  End If
-                End Do
-              End Do
-              Do icoor = 1,3
-                Do jCoor = 1,icoor
-                  Hess(Ind(icoor,iAtom,jcoor,iAtom)) = &
-   &                        Hess(Ind(icoor,iAtom,jcoor,iAtom)) &
-   &                        + gij * si(icoor) * si(jcoor)
-                  Hess(Ind(icoor,mAtom,jcoor,mAtom)) = &
-   &                        Hess(Ind(icoor,mAtom,jcoor,mAtom)) &
-   &                        + gij * sm(icoor) * sm(jcoor)
-                  Hess(Ind(icoor,jAtom,jcoor,jAtom)) = &
-   &                        Hess(Ind(icoor,jAtom,jcoor,jAtom)) &
-   &                        + gij * sj(icoor) * sj(jcoor)
-
-!
-                End Do
-              End Do
+              rmii = One / rmi
+              rmji = One / rmj
+              ui(1) = xmi * rmii
+              ui(2) = ymi * rmii
+              ui(3) = zmi * rmii
+              uj(1) = xmj * rmji
+              uj(2) = ymj * rmji
+              uj(3) = zmj * rmji
+              fi = rmii / sinphi
+              fj = rmji / sinphi
+              si(1:3) = (ui(1:3) * cosphi - uj(1:3)) * fi
+              sj(1:3) = (cosphi * uj(1:3) - ui(1:3)) * fj
+              sm(1:3) = -si(1:3) - sj(1:3)
+              wm(1:3) = gij * sm(1:3)
+              wi(1:3) = gij * si(1:3)
+              call addouter(mAtom,iAtom,wm,si)
+              call addouter(mAtom,jAtom,wm,sj)
+              call addouter(iAtom,jAtom,wi,sj)
+              call adddiag(iAtom,gij,si)
+              call adddiag(mAtom,gij,sm)
+              call adddiag(jAtom,gij,sj)
             Else
 !
 !----------------Linear case
@@ -574,17 +520,8 @@ contains
 !     (Only products of two B-vectors enter the Hessian, so their common sign is irrelevant.)
 !     Both bond angles are kept within 35-145 deg, away from the singular geometries.
 !     The Hessian is the same as before up to floating-point rounding.
-    allocate (pex(nAtoms,nAtoms))
-    Do jAtom = 1,nAtoms
-      jr = iTabRow(iANr(jAtom))
-      Do kin = 1,nnb(jAtom)
-        kAtom = nb(kin,jAtom)
-        kr = iTabRow(iANr(kAtom))
-        dv(1:3) = Cart(1:3,jAtom) - Cart(1:3,kAtom)
-        pex(kAtom,jAtom) = aAv(jr,kr) * (rAv(jr,kr)**2 - (dv(1)**2 + dv(2)**2 + dv(3)**2))
-      End Do
-    End Do
     CosFi_Max = Cos((35.0D0 / 180.D0) * Pi)
+    cmax2 = CosFi_Max**2
 !     For a central bond j-k, s_i depends only on iAtom and s_l only on lAtom, so most
 !     blocks of t*s s^T can be summed before they are added to the packed Hessian:
 !     (i,i), (i,j), (i,k) over lAtom; (l,l), (j,l), (k,l) over iAtom; (j,j), (k,k), (j,k)
@@ -596,19 +533,16 @@ contains
 !     less than ~4e-18 to any element. For a 52-atom peptide this skips ~40% of the
 !     terms, which together change the Hessian by ~1e-16, less than the rounding of its
 !     largest elements (~1).
-    allocate (ioff(3 * nAtoms),lpos(nAtoms),llst(nAtoms),lhn(nAtoms),lchb(nAtoms), &
+    allocate (lpos(nAtoms),llst(nAtoms),lhn(nAtoms),lchb(nAtoms),lrhn(nAtoms), &
    &          lexp(nAtoms),lt(nAtoms),lbv(3,nAtoms),lsl(3,nAtoms),lsj(3,nAtoms),lsk(3,nAtoms))
-    do i = 1,3 * nAtoms
-      ioff(i) = i * (i - 1) / 2
-    end do
     lpos = 0
     Do jAtom = 1,nAtoms
       Do kin = 1,nnb(jAtom)              !> central bond j-k, each once (kAtom < jAtom)
         kAtom = nb(kin,jAtom)
         if (kAtom .gt. jAtom) cycle
         gv(1:3) = Cart(1:3,jAtom) - Cart(1:3,kAtom)
-        g2 = gv(1)**2 + gv(2)**2 + gv(3)**2
-        gn = sqrt(g2)
+        g2 = d2t(kAtom,jAtom)
+        gn = d1t(kAtom,jAtom)
         !> lAtom candidates: within the cutoff of kAtom and jAtom, angle j-k-l in range
         nl = 0
         Do lin = 1,nnb(kAtom)
@@ -616,9 +550,9 @@ contains
           If (lAtom .eq. jAtom) cycle
           if (far(lAtom,jAtom)) cycle
           hv(1:3) = Cart(1:3,lAtom) - Cart(1:3,kAtom)
-          h2 = hv(1)**2 + hv(2)**2 + hv(3)**2
+          h2 = d2t(lAtom,kAtom)
           hg = hv(1) * gv(1) + hv(2) * gv(2) + hv(3) * gv(3)
-          If (Abs(hg) / Sqrt(h2 * g2) .gt. CosFi_Max) cycle     !> angle j-k-l
+          If (hg * hg .gt. cmax2 * (h2 * g2)) cycle     !> angle j-k-l (|cos| > CosFi_Max)
           nl = nl + 1
           llst(nl) = lAtom
           lpos(lAtom) = nl
@@ -627,10 +561,11 @@ contains
           bv(3) = hv(1) * gv(2) - hv(2) * gv(1)
           b2 = bv(1)**2 + bv(2)**2 + bv(3)**2
           lbv(1:3,nl) = bv(1:3)
-          lhn(nl) = sqrt(h2)
+          lhn(nl) = d1t(lAtom,kAtom)
+          lrhn(nl) = 1.0_wp / lhn(nl)
           lchb(nl) = hg / (b2 * lhn(nl))
           lsl(1:3,nl) = (gn / b2) * bv(1:3)
-          lexp(nl) = exp(pex(kAtom,lAtom))
+          lexp(nl) = expp(kAtom,lAtom)
           lt(nl) = 0.0_wp
           lsj(1:3,nl) = 0.0_wp
           lsk(1:3,nl) = 0.0_wp
@@ -644,17 +579,17 @@ contains
           iAtom = nb(iin,kAtom)
           If (iAtom .eq. jAtom) cycle
           if (far(iAtom,jAtom)) cycle
-          ei = rkt * exp(pex(iAtom,jAtom) + pex(jAtom,kAtom))
+          ei = rkt * expp(iAtom,jAtom) * expp(jAtom,kAtom)
           if (ei * lexpmax .lt. tthr) cycle   !> all terms of this iAtom below tthr
           fv(1:3) = Cart(1:3,iAtom) - Cart(1:3,jAtom)
-          f2 = fv(1)**2 + fv(2)**2 + fv(3)**2
+          f2 = d2t(iAtom,jAtom)
           fg = fv(1) * gv(1) + fv(2) * gv(2) + fv(3) * gv(3)
-          If (Abs(fg) / Sqrt(f2 * g2) .gt. CosFi_Max) cycle     !> angle i-j-k
+          If (fg * fg .gt. cmax2 * (f2 * g2)) cycle     !> angle i-j-k (|cos| > CosFi_Max)
           av(1) = fv(2) * gv(3) - fv(3) * gv(2)
           av(2) = fv(3) * gv(1) - fv(1) * gv(3)
           av(3) = fv(1) * gv(2) - fv(2) * gv(1)
           a2 = av(1)**2 + av(2)**2 + av(3)**2
-          ci = sqrt(f2) / a2
+          ci = d1t(iAtom,jAtom) / a2
           cfa = fg / a2
           si(1:3) = -ci * av(1:3)
           ti = 0.0_wp
@@ -667,7 +602,7 @@ contains
             tij = ei * lexp(ip)
             if (tij .lt. tthr) cycle
             sl(1:3) = lsl(1:3,ip)
-            sj(1:3) = (ci + cfa / lhn(ip)) * av(1:3) - lchb(ip) * lbv(1:3,ip)
+            sj(1:3) = (ci + cfa * lrhn(ip)) * av(1:3) - lchb(ip) * lbv(1:3,ip)
             sk(1:3) = -(si(1:3) + sj(1:3) + sl(1:3))
             !> (i,l) block
             if (iAtom .gt. lAtom) then
@@ -822,6 +757,29 @@ contains
 
     return
   end function itabrow
+
+  pure subroutine getvdwfg(r2,c66,s6,r0,f,g)
+    !> Hessian of the vdW correction of a pair with squared distance r2:
+    !> f * r r^T + g * 1, the same function as getvdwxx (f*rx*rx + g) and
+    !> getvdwxy (f*rx*ry) evaluate element by element
+    real(wp),intent(in) :: r2,c66,s6,r0
+    real(wp),intent(out) :: f,g
+    real(wp),parameter :: avdw = 20.0_wp
+    real(wp) :: t1,i5,i6,i7,ir,ri0,e,i17,i25,a43
+    t1 = s6 * c66
+    i5 = 1.0_wp / r2
+    i6 = i5 * i5
+    i7 = i6 * i6
+    ir = sqrt(i5)
+    ri0 = 1.0_wp / r0
+    e = exp(-avdw * (r2 * ir * ri0 - 1.0_wp))
+    i17 = 1.0_wp / (1.0_wp + e)
+    i25 = i17 * i17
+    a43 = (avdw * ri0)**2
+    f = t1 * i7 * (-48.0_wp * i5 * i17 + 13.0_wp * avdw * ri0 * e * ir * i25 &
+      &            - 2.0_wp * a43 * e * e * i25 * i17 + a43 * e * i25)
+    g = t1 * (6.0_wp * i7 * i17 - avdw * ri0 * e * ir * i5 * i6 * i25)
+  end subroutine getvdwfg
 
   subroutine getvdwxy(rx,ry,rz,c66,s6,r0,vdw)
     !cc Ableitung nach rx und ry
