@@ -67,7 +67,9 @@ module lbfgs_module
     real(wp) :: elow = 0.0_wp           !> lowest eigenvalue of H0 (estimate of the last factorization)
     logical :: first = .true.
     real(wp),allocatable :: hess(:)     !> packed model Hessian H0 (trans./rot. projected)
-    real(wp),allocatable :: chol(:,:)   !> Cholesky factor of P (upper triangle)
+    !> Cholesky factor of P (upper triangle), in single precision: P^-1 only has to be
+    !> a good start for the BFGS recursion, and the factor is half as large
+    real(sp),allocatable :: chol(:,:)
     real(wp),allocatable :: tr(:,:)     !> orthonormal translations and rotations
     real(wp),allocatable :: s(:,:)      !> steps
     real(wp),allocatable :: y(:,:)      !> gradient changes
@@ -520,16 +522,16 @@ contains  !> MODULE PROCEDURES START HERE
     real(wp),intent(in) :: sigma
     integer,intent(out) :: info
     integer :: i,j,k
-    external :: dpotrf
+    external :: spotrf
     k = 0
     do i = 1,qn%n3
       do j = 1,i
         k = k+1
-        qn%chol(j,i) = qn%hess(k)
+        qn%chol(j,i) = real(qn%hess(k),sp)
       end do
-      qn%chol(i,i) = qn%chol(i,i)+sigma
+      qn%chol(i,i) = real(qn%hess(k)+sigma,sp)
     end do
-    call dpotrf('U',qn%n3,qn%chol,qn%n3,info)
+    call spotrf('U',qn%n3,qn%chol,qn%n3,info)
   end subroutine qn_factor
 
 !========================================================================================!
@@ -541,9 +543,12 @@ contains  !> MODULE PROCEDURES START HERE
     implicit none
     type(qndata),intent(in) :: qn
     real(wp),intent(inout) :: v(qn%n3)
-    external :: dtrsv
-    call dtrsv('U','T','N',qn%n3,qn%chol,qn%n3,v,1)
-    call dtrsv('U','N','N',qn%n3,qn%chol,qn%n3,v,1)
+    real(sp) :: vs(qn%n3)
+    external :: strsv
+    vs = real(v,sp)
+    call strsv('U','T','N',qn%n3,qn%chol,qn%n3,vs,1)
+    call strsv('U','N','N',qn%n3,qn%chol,qn%n3,vs,1)
+    v = real(vs,wp)
   end subroutine qn_solve
 
 !========================================================================================!
