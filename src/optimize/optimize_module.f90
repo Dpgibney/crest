@@ -79,7 +79,9 @@ contains  !> MODULE PROCEDURES START HERE
     !> optimization
     select case (calc%opt_engine)
     case ( 0)
-       call ancopt(molnew,calc,etot,grd,pr,wr,iostatus)
+       !> etot and grd of the singlepoint above are used for the first step,
+       !> unless that calculation failed (then ANCOPT repeats it, as before)
+       call ancopt(molnew,calc,etot,grd,pr,wr,iostatus,known=(iostatus == 0))
     case ( 1)
        !> quasi-Newton in Cartesian coordinates (ANCOPT without ANC)
        call lbfgsopt(molnew,calc,etot,grd,pr,wr,iostatus)

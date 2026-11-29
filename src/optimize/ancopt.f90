@@ -46,7 +46,7 @@ contains  !> MODULE PROCEDURES START HERE
 !========================================================================================!
 !========================================================================================!
 
-  subroutine ancopt(mol,calc,etot,grd,pr,wr,iostatus)
+  subroutine ancopt(mol,calc,etot,grd,pr,wr,iostatus,known)
 !*************************************************************************
 !> subroutine ancopt
 !> Implementation of the Aproximate Normal Coordinate (ANC) optimizer
@@ -60,6 +60,9 @@ contains  !> MODULE PROCEDURES START HERE
 !>     etot  - on input initial energy (do a singlepoint before ancopt)
 !>             on output final energy
 !>      grd  - Cartesian gradient
+!>    known  - (optional) etot and grd are energy and gradient of the
+!>             input structure: they are used for the first step
+!>             instead of being calculated again
 !>       pr  - printout bool
 !>       wr  - logfile (crestopt.log) bool
 !>  iostatus - return status of the routine
@@ -74,6 +77,7 @@ contains  !> MODULE PROCEDURES START HERE
     logical,intent(in) :: pr
     logical,intent(in) :: wr
     integer,intent(out) :: iostatus
+    logical,intent(in),optional :: known
     !> LOCAL
     integer  :: tight
     real(wp) :: eel
@@ -107,6 +111,7 @@ contains  !> MODULE PROCEDURES START HERE
     integer :: modef
     logical :: ex,converged,linear
     real(wp) :: estart,esave
+    logical :: have_eg !> energy and gradient of the current structure are known (first step only)
 
     iostatus = 0
     fail = .false.
@@ -177,6 +182,11 @@ contains  !> MODULE PROCEDURES START HERE
 
 !>--- The ANCOPT iteration loop. "iter" is updated in relax() subroutine
     iter = 0
+    !> If etot and grd belong to the input structure (known), the first step of the first
+    !> relax() call, which is at exactly that structure, uses them instead of calculating
+    !> them again.
+    have_eg = .false.
+    if (present(known)) have_eg = known
 !>--- start with a printout of the preceeding single point
     if (pr) call print_optiter(iter)
     gnorm = norm2(grd)
@@ -226,7 +236,8 @@ contains  !> MODULE PROCEDURES START HERE
 !>    [maxmicro] need to be adapted to not overshoot maxcycle
       call relax(molopt,calc,OPT,iter,maxmicro,etot,grd,  &
             &      ethr,gthr,converged,                  &
-            &      pr,wr,ilog,iostatus,avconv)
+            &      pr,wr,ilog,iostatus,avconv,have_eg)
+      have_eg = .false.
       if (iostatus .ne. 0) then
         if (pr) write (*,*) 'Structure relaxation failed'
         exit ANC_microiter
@@ -303,7 +314,7 @@ contains  !> MODULE PROCEDURES START HERE
 
   subroutine relax(mol,calc,OPT,iter,maxmicro,etot,grd,  &
             &      ethr,gthr,converged,                  &
-            &      pr,wr,ilog,iostatus,avconv)
+            &      pr,wr,ilog,iostatus,avconv,known)
 !*********************************************************
 !* subroutine relax
 !*
@@ -328,6 +339,8 @@ contains  !> MODULE PROCEDURES START HERE
     logical,intent(out) :: converged
     integer,intent(out) :: iostatus
     type(convergence_log),intent(inout),optional :: avconv
+    !> etot and grd are energy and gradient of the structure of the first step
+    logical,intent(in),optional :: known
 
     integer :: maxiter
     integer :: iupdat
@@ -336,7 +349,7 @@ contains  !> MODULE PROCEDURES START HERE
     real(wp) :: egap
     real(wp) :: acc_in
 
-    logical :: exact
+    logical :: exact,skip
     integer :: nvar1,npvar,npvar1
     logical :: fail
     logical :: econverged
@@ -399,11 +412,15 @@ contains  !> MODULE PROCEDURES START HERE
       !> get Cartestian coordinates and gradient
       call OPT%get_cartesian(mol%xyz)
 
-      grd = 0.0_wp
-      call engrad(mol,calc,energy,grd,iostatus)
-      if (iostatus .ne. 0) then
-        fail = .true.
-        exit main_loop
+      skip = .false.
+      if (ii == 1.and.present(known)) skip = known
+      if (.not.skip) then
+        grd = 0.0_wp
+        call engrad(mol,calc,energy,grd,iostatus)
+        if (iostatus .ne. 0) then
+          fail = .true.
+          exit main_loop
+        end if
       end if
 !>------------------------------------------------------------------------
 
