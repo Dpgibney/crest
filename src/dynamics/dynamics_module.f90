@@ -304,6 +304,8 @@ contains  !> MODULE PROCEDURES START HERE
 
     dcount = 0
     printcount = 1
+!>--- the start structure is unrelated to the last one this calculator has seen
+    call calc%new_structure()
 !===============================================================!
 !===============================================================!
 !>--- begin MD loop

@@ -184,7 +184,8 @@ subroutine crest_sploop(env,nat,nall,at,xyz,eread)
     mols(job)%xyz(:,:) = xyz(:,:,z)
     !$omp end critical
 
-    !>-- engery+gradient call
+    !>-- engery+gradient call (of a structure unrelated to the previous one)
+    call calculations(job)%new_structure()
     call engrad(mols(job),calculations(job),energy,grads(:,:,job),io)
 
     !$omp critical

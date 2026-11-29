@@ -24,7 +24,7 @@ module calc_type
 !>--- api types
   use tblite_api
   use gfn0_api
-  use gfnff_api,only:gfnff_data
+  use gfnff_api,only:gfnff_data,gfnff_new_structure
   use libpvol_api,only:libpvol_calculator
 !>--- other types
   use orca_type
@@ -286,6 +286,7 @@ module calc_type
     procedure :: increase_charge => calculation_increase_charge
     procedure :: decrease_charge => calculation_decrease_charge
     procedure :: dealloc_params => calculation_deallocate_params
+    procedure :: new_structure => calculation_new_structure
   end type calcdata
 
   public :: get_dipoles
@@ -362,6 +363,24 @@ contains  !>--- Module routines start here
       end do
     end if
   end subroutine calculation_deallocate_params
+
+!=========================================================================================!
+
+  subroutine calculation_new_structure(self)
+!*************************************************************
+!* To be called before a calculator is used for a structure
+!* that is unrelated to the last one it calculated (the next
+!* structure of an ensemble, the start of an MD): models that
+!* carry data from one energy call to the next start afresh.
+!* The parametrization/topology is kept (see dealloc_params
+!* for removing that as well). So far this concerns GFN-FF.
+!*************************************************************
+    class(calcdata) :: self
+    integer :: i
+    do i = 1,self%ncalculations
+      if (allocated(self%calcs(i)%ff_dat)) call gfnff_new_structure(self%calcs(i)%ff_dat)
+    end do
+  end subroutine calculation_new_structure
 
 !=========================================================================================!
 

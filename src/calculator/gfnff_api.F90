@@ -39,6 +39,7 @@ module gfnff_api
   public :: gfnff_printout
   public :: gfnff_getwbos
   public :: gfnff_dump_sasa
+  public :: gfnff_new_structure
 
 #ifndef WITH_GFNFF
   !> these are placeholders if no gfnff module is used!
@@ -131,6 +132,31 @@ contains  !> MODULE PROCEDURES START HERE
     error stop
 #endif
   end subroutine gfnff_printout
+
+!========================================================================================!
+
+  subroutine gfnff_new_structure(ff_dat)
+!*********************************************************************
+!* Tell GFN-FF that the next structure has nothing to do with the
+!* last one it calculated.
+!* The force field keeps its lists of hydrogen and halogen bonds
+!* between calls and only rebuilds them if the structure has moved
+!* far from the one they were made for, or if the number of
+!* candidates has grown. An optimization or MD would therefore start
+!* with the lists of whatever structure the calculator saw last, and
+!* its result would depend on that (i.e. on the order of an ensemble
+!* and, with several threads, on which thread gets which structure).
+!* Moving the reference geometry of the lists far away makes the
+!* next energy call rebuild them for its structure.
+!*********************************************************************
+    implicit none
+    type(gfnff_data),intent(inout) :: ff_dat
+#ifdef WITH_GFNFF
+    if (allocated(ff_dat%nlist)) then
+      if (allocated(ff_dat%nlist%hbrefgeo)) ff_dat%nlist%hbrefgeo(:,:) = 1.0e6_wp
+    end if
+#endif
+  end subroutine gfnff_new_structure
 
 !========================================================================================!
   subroutine gfnff_getwbos(ff_dat,nat,wbo)

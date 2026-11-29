@@ -73,6 +73,9 @@ contains  !> MODULE PROCEDURES START HERE
       !$omp end critical
     endif
 
+    !> the structure is unrelated to the last one this calculator has seen
+    call calc%new_structure()
+
     !> initial singlepoint
     call engrad(molnew,calc,etot,grd,iostatus)
 
