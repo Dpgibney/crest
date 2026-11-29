@@ -102,15 +102,32 @@ subroutine wsigkill
 end subroutine wsigkill
 
 subroutine initsignal()
+!***************************************************************
+!* Install CREST's handlers for SIGINT, SIGQUIT and SIGTERM.
+!* Signal handlers belong to the process and nothing replaces
+!* these again, so they are installed by the first call only.
+!* (initsignal is called at every energy evaluation and every
+!* MD step; each call used to be five system calls.)
+!***************************************************************
   external :: wSIGINT
   external :: wSIGTERM
   external :: wSIGKILL
   external :: wSIGQUIT
+  logical,save :: installed = .false.
+  logical :: done
 
+  !$omp atomic read
+  done = installed
+  if (done) return
+
+  !$omp critical (crest_initsignal)
   call signal(2,wSIGINT)
   call signal(3,wSIGQUIT)
   call signal(9,wSIGKILL)
   call signal(15,wSIGTERM)
   call signal(69,wSIGINT)
+  !$omp atomic write
+  installed = .true.
+  !$omp end critical (crest_initsignal)
 end subroutine initsignal
 
