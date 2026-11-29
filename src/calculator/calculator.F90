@@ -96,7 +96,7 @@ contains  !> MODULE PROCEDURES START HERE
     real(wp) :: efix,gnorm
     type(coord),pointer :: molptr
     integer :: pnat
-    logical :: useONIOM
+    logical :: useONIOM,setup
 
 !>--- reset
     call initsignal()
@@ -114,38 +114,50 @@ contains  !> MODULE PROCEDURES START HERE
 
 !>--- Calculation setup
     n = calc%ncalculations
+    useONIOM = allocated(calc%ONIOM)
 
-    !$omp critical
+    !> The critical sections of this routine are unnamed, i.e. one lock for all
+    !> threads and all such sections of the program. The work arrays below belong to
+    !> this calculator (each thread has its own), so the lock is only taken when
+    !> there is something to set up: at the first call, and for ONIOM.
+    setup = useONIOM
     if (n > 0) then
-      if (.not.allocated(calc%etmp)) allocate (calc%etmp(n),source=0.0_wp)
-      if (.not.allocated(calc%grdtmp)) allocate (calc%grdtmp(3,mol%nat,n),source=0.0_wp)
-      if (.not.allocated(calc%eweight)) then
-        allocate (calc%eweight(n),source=0.0_wp)
-        do i = 1,n
-          calc%eweight(i) = calc%calcs(i)%weight
-        end do
-      end if
-      !>--- count the engrad call
-      engrad_total = engrad_total+1
+      setup = setup.or..not.(allocated(calc%etmp).and.allocated(calc%grdtmp) &
+      &       .and.allocated(calc%eweight))
     end if
+    if (setup) then
+      !$omp critical
+      if (n > 0) then
+        if (.not.allocated(calc%etmp)) allocate (calc%etmp(n),source=0.0_wp)
+        if (.not.allocated(calc%grdtmp)) allocate (calc%grdtmp(3,mol%nat,n),source=0.0_wp)
+        if (.not.allocated(calc%eweight)) then
+          allocate (calc%eweight(n),source=0.0_wp)
+          do i = 1,n
+            calc%eweight(i) = calc%calcs(i)%weight
+          end do
+        end if
+      end if
 
 !>--- update ONIOM geometries
-    useONIOM = allocated(calc%ONIOM)
-    if (useONIOM) then
-      if (.not.allocated(calc%ONIOMmols)) then
-        allocate (calc%ONIOMmols(calc%ONIOM%ncalcs))
+      if (useONIOM) then
+        if (.not.allocated(calc%ONIOMmols)) then
+          allocate (calc%ONIOMmols(calc%ONIOM%ncalcs))
+        end if
+        call ONIOM_update_geo(calc%ONIOM,mol,calc%ONIOMmols,calc%ONIOMmap)
       end if
-      call ONIOM_update_geo(calc%ONIOM,mol,calc%ONIOMmols,calc%ONIOMmap)
+      !$omp end critical
     end if
 
     iostatus = 0
     dum1 = 1.0_wp
     dum2 = 1.0_wp
     if (n > 0) then
+      !>--- count the engrad call
+      !$omp atomic
+      engrad_total = engrad_total+1
       calc%etmp = 0.0_wp
       calc%grdtmp = 0.0_wp
     end if
-    !$omp end critical
 
 !**************************************
 !>--- Calculation of potentials
@@ -195,11 +207,11 @@ contains  !> MODULE PROCEDURES START HERE
 !***************************************************
       !>--- for ONIOM calculations, copy gradients to right positions
       !>--- and project with Jacobian
-      !$omp critical
       if (useONIOM) then
+        !$omp critical
         call calc_ONIOM_projection(calc)
+        !$omp end critical
       end if
-      !$omp end critical
 
       select case (calc%id)
       case (0) !> the DEFAULT
@@ -208,11 +220,11 @@ contains  !> MODULE PROCEDURES START HERE
         call calc_add_weighted_egrd(n,calc%eweight,calc%etmp,calc%grdtmp, &
         &                energy,gradient)
 
-        !$omp critical
         if (useONIOM) then
+          !$omp critical
           call ONIOM_engrad(calc%ONIOM,mol,energy,gradient)
+          !$omp end critical
         end if
-        !$omp end critical
 
       case (1:)
         !>--- if calc%id is a positive integer, take e+grd from
@@ -255,11 +267,13 @@ contains  !> MODULE PROCEDURES START HERE
 !>--- Constraints
 !**********************************************
     if (calc%nconstraints > 0) then
-      !$omp critical
       if (.not.allocated(calc%grdfix)) then
-        allocate (calc%grdfix(3,mol%nat),source=0.0_wp)
+        !$omp critical
+        if (.not.allocated(calc%grdfix)) then
+          allocate (calc%grdfix(3,mol%nat),source=0.0_wp)
+        end if
+        !$omp end critical
       end if
-      !$omp end critical
 
       !!$omp parallel &
       !!$omp shared(calc%cons,mol,n,energy,gradient) &

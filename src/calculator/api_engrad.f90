@@ -250,16 +250,23 @@ contains    !> MODULE PROCEDURES START HERE
     iostatus = 0
     pr = .false.
 !>--- setup system call information
-    !$omp critical
-    call gfnff_init(calc,loadnew)
+    !> Once the force field of this calculator exists and nothing is to be printed,
+    !> gfnff_init and api_handle_output have nothing to do, and the (unnamed, i.e.
+    !> global) critical section is not entered.
+    if (gfnff_initialized(calc).and..not.(calc%pr.or.calc%prstdout)) then
+      loadnew = .false.
+    else
+      !$omp critical
+      call gfnff_init(calc,loadnew)
 !>--- printout handling
-    call api_handle_output(calc,'gfnff.out',mol,pr)
+      call api_handle_output(calc,'gfnff.out',mol,pr)
 
 !>--- populate parameters and neighbourlists
-    if (loadnew) then
-      call gfnff_api_setup(mol,calc%chrg,calc%ff_dat,iostatus,pr,calc%prch)
+      if (loadnew) then
+        call gfnff_api_setup(mol,calc%chrg,calc%ff_dat,iostatus,pr,calc%prch)
+      end if
+      !$omp end critical
     end if
-    !$omp end critical
     if (iostatus /= 0) return
 
 !>--- do the engrad call
@@ -274,10 +281,12 @@ contains    !> MODULE PROCEDURES START HERE
       & call api_print_e_grd(pr,calc%prch,mol,energy,grad)
     end if
 
-!>--- postprocessing, getting other data
-    !$omp critical
-    call gfnff_properties(calc,mol,iostatus)
-    !$omp end critical
+!>--- postprocessing, getting other data (only if any was requested)
+    if (calc%rdwbo.or.calc%rddip.or.calc%rdqat.or.allocated(calc%getsasa)) then
+      !$omp critical
+      call gfnff_properties(calc,mol,iostatus)
+      !$omp end critical
+    end if
 
     return
   end subroutine gfnff_engrad

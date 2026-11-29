@@ -346,6 +346,23 @@ contains    !> MODULE PROCEDURES START HERE
     if (calc%apiclean) loadnew = .true.
 #endif
   end subroutine gfnff_init
+  function gfnff_initialized(calc) result(ready)
+!*******************************************************************
+!* .true. if gfnff_init has nothing left to do for this calculator:
+!* its force field exists and is kept between calls, and the solvent
+!* (if any) has been passed on to it.
+!*******************************************************************
+    implicit none
+    type(calculation_settings),intent(in) :: calc
+    logical :: ready
+    ready = .false.
+#ifdef WITH_GFNFF
+    ready = allocated(calc%ff_dat).and..not.calc%apiclean
+    if (ready.and.allocated(calc%solvent)) then
+      ready = allocated(calc%ff_dat%solvent)
+    end if
+#endif
+  end function gfnff_initialized
   subroutine gfnff_properties(calc,mol,iostatus)
     implicit none
     type(calculation_settings),intent(inout) :: calc

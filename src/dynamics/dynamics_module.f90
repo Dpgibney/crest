@@ -332,9 +332,8 @@ contains  !> MODULE PROCEDURES START HERE
       if (dat%simtype == type_mtd) then
         !> MTD energy and gradient are added to epot and grd, respectively.
         call md_calc_mtd(mol,dat,epot,grd,pr)
-        !$omp critical
+        !> (the bias data belong to this simulation: no critical section)
         call md_update_mtd(mol,dat,calc,pr)
-        !$omp end critical
       end if
 
       !>--- block data printouts
@@ -391,11 +390,9 @@ contains  !> MODULE PROCEDURES START HERE
       endif
 
       !>--- store positions (at t); velocities are at t-1/2dt
-      !$omp critical
       molo%nat = mol%nat
       molo%at = mol%at
       molo%xyz = mol%xyz
-      !$omp end critical
 
       !>>-- STEP 2: temperature and pressure/density control
       !>--- estimate(!) velocities at t
@@ -1134,17 +1131,13 @@ contains  !> MODULE PROCEDURES START HERE
     if (dat%simtype .ne. type_mtd) return
     if (dat%npot < 1) return
 
-    !$omp critical
     allocate (grdmtd(3,mol%nat),source=0.0_wp)
-    !$omp end critical
     do i = 1,dat%npot
       call calc_mtd(mol,dat%mtd(i),emtd,grdmtd)
       epot = epot+emtd
       grd = grd+grdmtd
     end do
-    !$omp critical
     deallocate (grdmtd)
-    !$omp end critical
 
     return
   end subroutine md_calc_mtd
