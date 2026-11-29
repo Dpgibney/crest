@@ -67,6 +67,7 @@ subroutine new_ompautoset(env,modus,maxjobs,parallel_jobs,cores_per_job)
   use omp_lib
   use crest_data
   use crest_parameters,only:wp
+  use calc_type,only:jobtype
   implicit none
   type(systemdata),intent(inout) :: env
   character(len=*),intent(in)    :: modus
@@ -93,6 +94,15 @@ subroutine new_ompautoset(env,modus,maxjobs,parallel_jobs,cores_per_job)
       Tfrac = real(T)/real(maxjobs)
       Tfloor = floor(Tfrac)
       cores_per_job = max(nint(Tfloor),1)
+    end if
+    !> No nested threads for GFN-FF jobs run through the API ('auto_nested' is the mode of
+    !> the parallel loops over optimizations, MDs and singlepoints): the loops inside the
+    !> force field are far too short to gain from threads of their own, and the OpenMP
+    !> runtime (libgomp) creates the threads of a nested parallel region anew every time,
+    !> each with a stack of OMP_STACKSIZE, for about ten regions per energy call. The
+    !> spare threads stay idle instead.
+    if (index(modus,'_nested') .ne. 0.and.cores_per_job > 1) then
+      if (gfnff_jobs()) cores_per_job = 1
     end if
     if (index(modus,'_nested') .ne. 0 .and. cores_per_job > 1) then
       if (env%omp_allow_nested) then
@@ -141,6 +151,21 @@ subroutine new_ompautoset(env,modus,maxjobs,parallel_jobs,cores_per_job)
 !  endif
    call openblasset(1)
 #endif
+contains
+  function gfnff_jobs() result(yes)
+    !> are all calculations of the current stage GFN-FF calculations?
+    logical :: yes
+    integer :: i,n
+    yes = .false.
+    n = 0
+    do i = 1,env%calc%ncalculations
+      if (env%calc%calcs(i)%refine_lvl /= env%calc%refine_stage) cycle
+      if (.not.env%calc%calcs(i)%active) cycle
+      if (env%calc%calcs(i)%id /= jobtype%gfnff) return
+      n = n+1
+    end do
+    yes = n > 0
+  end function gfnff_jobs
 end subroutine new_ompautoset
 
 !ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc!
