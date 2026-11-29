@@ -2008,8 +2008,25 @@ contains  !> MODULE PROCEDURES START HERE
     character(len=*) :: sym
     real(wp) :: xyz(3)
     integer,intent(out) :: io
+    integer :: i,n
+    character(len=1) :: c
 
     io = 0
+    !> A line that starts with a letter is "symbol x y z" (xyz format): reading it with
+    !> the numbers first cannot succeed, unless the first word is one that list-directed
+    !> input accepts as a real (NaN, Inf, Infinity), so that attempt is skipped. This was
+    !> two list-directed reads per atom, the first one failing.
+    n = len_trim(line)
+    i = verify(line(1:n),' ')
+    if (i > 0) then
+      c = line(i:i)
+      if ((c >= 'A'.and.c <= 'Z').or.(c >= 'a'.and.c <= 'z')) then
+        if (.not.realword(line(i:n))) then
+          read (line(1:n),*,iostat=io) sym,xyz(1:3)
+          return
+        end if
+      end if
+    end if
     read (line,*,iostat=io) xyz(1:3),sym
     if (io .ne. 0) then
       read (line,*,iostat=io) sym,xyz(1:3)
@@ -2019,6 +2036,20 @@ contains  !> MODULE PROCEDURES START HERE
     end if
 
     return
+  contains
+    logical function realword(s)
+      !> does s start with a word that list-directed input may read as a real?
+      character(len=*),intent(in) :: s
+      character(len=3) :: w
+      integer :: k,ic
+      w = ' '
+      do k = 1,min(3,len(s))
+        ic = iachar(s(k:k))
+        if (ic >= iachar('A').and.ic <= iachar('Z')) ic = ic+32
+        w(k:k) = achar(ic)
+      end do
+      realword = (w == 'nan').or.(w == 'inf')
+    end function realword
   end subroutine coordline
 
 !============================================================!
@@ -2124,6 +2155,41 @@ contains  !> MODULE PROCEDURES START HERE
     integer :: iout
     integer :: i,j,k,ich,io,Z
     logical :: ex
+    character(len=2) :: c2
+    integer :: n,ic
+    !> Fast path for a plain element symbol of one or two letters (what xyz files
+    !> contain): same result as below, where the symbol is converted to "Xx", an
+    !> integer read of it fails, and the periodic table is searched.
+    n = len_trim(cin)
+    if (n >= 1.and.n <= 2) then
+      ex = .true.
+      c2 = ' '
+      do i = 1,n
+        ic = iachar(cin(i:i))
+        if (ic >= iachar('a').and.ic <= iachar('z')) then
+          if (i == 1) ic = ic-32
+        else if (ic >= iachar('A').and.ic <= iachar('Z')) then
+          if (i == 2) ic = ic+32
+        else
+          ex = .false.
+        end if
+        c2(i:i) = achar(ic)
+      end do
+      if (ex) then
+        do i = 1,118
+          if (PSE(i) == c2) then
+            e2i = i
+            return
+          end if
+        end do
+        if (c2 == 'D '.or.c2 == 'T ') then
+          e2i = 1
+        else
+          e2i = 0
+        end if
+        return
+      end if
+    end if
     c = trim(convertlable(cin))
     read (cin,*,iostat=io) j
     if (io == 0) Z = j
@@ -2154,6 +2220,15 @@ contains  !> MODULE PROCEDURES START HERE
     integer,intent(in) :: iin
     character(len=:),allocatable :: c
     character(len=*),optional :: oformat
+    !> Fast path for the nicecase symbol ("Xx"), which is what the table holds
+    if (present(oformat)) then
+      if (iin >= 1.and.iin <= 118) then
+        if (oformat == 'nc') then
+          i2e = PSE(iin)
+          return
+        end if
+      end if
+    end if
     if (iin <= 118) then
       c = uppercase(PSE(iin))
     else
