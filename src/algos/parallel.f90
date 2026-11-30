@@ -589,6 +589,12 @@ subroutine crest_search_multimd(env,mol,mddats,nsim)
   pr = .false.
   call profiler%init(nsim)
 
+  !>--- serial numbers for the random seeds (CREST_SEED), so that the seed of an MD does
+  !>    not depend on which thread starts first (with one thread the MDs run in this order)
+  do i = 1,nsim
+    mddats(i)%seed_index = md_next_seed_index()
+  end do
+
   !>--- run the MDs
   !$omp parallel &
   !$omp shared(env,calculations,mddats,mol,pr,percent,ich, nsim, moltmps, nested,Tn) &
@@ -890,6 +896,14 @@ subroutine crest_search_multimd2(env,mols,mddats,nsim)
 !>--- other settings
   pr = .false.
   call profiler%init(nsim)
+
+!>--- serial numbers for the random seeds (CREST_SEED), so that the seed of an MD does
+!>    not depend on which thread starts first. They are given from the last MD to the
+!>    first: that is the order in which a single thread runs these tasks, and so the
+!>    seeds are those that single-thread runs had before.
+  do i = nsim,1,-1
+    mddats(i)%seed_index = md_next_seed_index()
+  end do
 
 !>--- run the MDs
   !$omp parallel &

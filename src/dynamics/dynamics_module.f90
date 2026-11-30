@@ -57,6 +57,8 @@ module dynamics_module
     logical :: requested = .false.
 
     integer :: md_index = 0      !> some index for parallelization
+    integer :: seed_index = 0    !> serial number of this MD for the seed from CREST_SEED
+                                 !> (see md_next_seed_index; 0: taken when the MD starts)
     integer :: simtype = type_md !> type of the molecular dynamics simulation
     logical :: restart = .false.
     character(len=:),allocatable :: restartfile
@@ -107,6 +109,7 @@ module dynamics_module
 
   public :: dynamics
   public :: mdautoset
+  public :: md_next_seed_index
 
 !========================================================================================!
 !========================================================================================!
@@ -756,7 +759,7 @@ contains  !> MODULE PROCEDURES START HERE
         call random_seed(size=n)
         allocate (iseed(n),source=1)
         call random_seed(put=iseed)
-      else if (.not.env_seeded_rng()) then
+      else if (.not.env_seeded_rng(dat)) then
         call random_seed()
       end if
       eperat = Ekin/(3.0_wp*float(mol%nat))
@@ -1207,30 +1210,44 @@ contains  !> MODULE PROCEDURES START HERE
 !========================================================================================!
 !========================================================================================!
 
-  logical function env_seeded_rng() result(seeded)
+  integer function md_next_seed_index() result(cnt)
 !*******************************************************************
-!* If the environment variable CREST_SEED holds an integer, reseed
-!* the random number generator of the calling thread from it and a
-!* running count of MD initializations, and return .true.; otherwise
-!* leave the generator alone and return .false.
-!* With one thread this makes runs reproducible (e.g. for checking
-!* that a code change leaves results unchanged). With several threads
-!* the count follows the order in which MDs start, which may vary.
+!* The next serial number of an MD, for its seed (env_seeded_rng).
+!* MDs that are run in parallel get their numbers before the parallel
+!* loop (crest_search_multimd, crest_search_multimd2), so that the
+!* seed of each MD does not depend on which of them starts first.
 !*******************************************************************
     implicit none
+    integer,save :: counter = 0
+    !$omp critical (crest_seed_counter)
+    counter = counter+1
+    cnt = counter
+    !$omp end critical (crest_seed_counter)
+  end function md_next_seed_index
+
+  logical function env_seeded_rng(dat) result(seeded)
+!*******************************************************************
+!* If the environment variable CREST_SEED holds an integer, reseed
+!* the random number generator of the calling thread from it and the
+!* serial number of the MD (dat%seed_index, or the next one if the MD
+!* has none yet), and return .true.; otherwise leave the generator
+!* alone and return .false.
+!* This makes the MDs of a run reproducible, with any number of
+!* threads (e.g. for checking that a code change leaves results
+!* unchanged).
+!*******************************************************************
+    implicit none
+    type(mddata),intent(in) :: dat
     character(len=64) :: val
     integer :: stat,base,n,i,cnt
     integer,allocatable :: iseed(:)
-    integer,save :: counter = 0
     seeded = .false.
     call get_environment_variable('CREST_SEED',val,status=stat)
     if (stat /= 0 .or. len_trim(val) == 0) return
     read (val,*,iostat=stat) base
     if (stat /= 0) return
-    !$omp critical (crest_seed_counter)
-    counter = counter+1
-    cnt = counter
-    !$omp end critical (crest_seed_counter)
+    cnt = dat%seed_index
+    if (cnt <= 0) cnt = md_next_seed_index()
     call random_seed(size=n)
     allocate (iseed(n))
     do i = 1,n
