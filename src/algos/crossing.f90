@@ -134,6 +134,7 @@ end subroutine crest_crossing
 !========================================================================================!
 subroutine crossing(nat,nall,at,xyz,er,ewin,rthr,cthr,maxgen)
   use crest_parameters
+  !$ use omp_lib
   use ls_rmsd
   use strucrd
   use miscdata, only: rcov
@@ -154,6 +155,13 @@ subroutine crossing(nat,nall,at,xyz,er,ewin,rthr,cthr,maxgen)
   integer,allocatable  :: na(:),nb(:),nc(:)
   real(wp),allocatable :: cdum(:,:),zdum(:,:),xyzref(:,:)
   real(wp),allocatable :: xyzgen(:,:,:),rms(:)
+  !> pairs of one round: structures, their RMSD to the reference, and what became of them
+  !> (0: new structure, 1: discarded, 2: no pair, but the end of a row i)
+  real(wp),allocatable :: xyzblk(:,:,:,:),rvalblk(:,:)
+  integer,allocatable  :: statblk(:,:),nblk(:)
+  integer,allocatable  :: ipos(:),jpos(:),iend(:)  !> position and last row of each thread
+  integer,parameter :: npb = 64                    !> pairs per thread and round
+  integer :: nvt,it,ib
   real(wp),allocatable :: erel(:)
   real(wp),allocatable :: cnref(:)
   real(wp),allocatable :: gdum(:,:),Udum(:,:),xdum(:),ydum(:)  !> rmsd dummy stuff
@@ -224,118 +232,158 @@ subroutine crossing(nat,nall,at,xyz,er,ewin,rthr,cthr,maxgen)
   allocate (xyzgen(3,nat,maxgen2),rms(maxgen2),source=0.0_wp)
   
 
-!$OMP PARALLEL PRIVATE(i,j,k,m, zdum,cdum, rval,rval2, fail) &
-!$OMP PRIVATE(Udum,xdum,ydum,gdum) &
-!$OMP SHARED(erel,ewin,nat,at,zref,zmat,na,nb,nc,cnref ) &
-!$OMP SHARED(cthr,rthrbohr,rthrbohr100,rms,xyzgen,maxgen,maxgen2) &
-!$OMP SHARED(ncount,nmaxref,ncheck,ncheckstep) &
-!$OMP SHARED(ierr,rcount,ident,rmsdavg,ntaken,rmsdcheck,stop_crossing,huge_number )
-!$OMP DO
-  do i = 1,nall
-    if (erel(i) > ewin) cycle
-    do j = 1,i-1
-      if(stop_crossing) cycle !> since we must not jump out of an OMP loop, use this workaround
-      if (erel(j) > ewin) cycle
-      ncount = ncount+1.0_wp
-      !>-- new structure generation
-      do m = 1,nat
-        !>-- new internal coords
-        do k = 1,3
-          zdum(k,m) = real(zref(k,m)+zmat(k,m,j)-zmat(k,m,i),wp)
+  !> The pairs (i,j < i) are worked through as the threads of an OpenMP loop over i
+  !> (static schedule) would do it if they all advanced at the same rate: thread it has
+  !> the it-th block of the rows i, and the threads take their pairs in turns. For this,
+  !> every thread generates and checks the next npb pairs of its rows in parallel; the
+  !> new structures are then collected one after the other, the first of each thread,
+  !> then the second of each thread, and so on. The structures that are kept (the list is
+  !> filled, compared with and, once full, replaced in this order) therefore depend on
+  !> the number of threads, but not on their timing; with one thread the order is that
+  !> of the two nested loops.
+  nvt = 1
+  !$ nvt = max(1,omp_get_max_threads())
+  allocate (xyzblk(3,nat,npb,nvt),rvalblk(npb,nvt),source=0.0_wp)
+  allocate (statblk(npb,nvt),nblk(nvt),ipos(nvt),jpos(nvt),iend(nvt),source=0)
+  do it = 1,nvt
+    !> rows of thread it, and the pair it starts with
+    ipos(it) = (it-1)*(nall/nvt)+min(it-1,mod(nall,nvt))+1
+    iend(it) = it*(nall/nvt)+min(it,mod(nall,nvt))
+    jpos(it) = 0
+  end do
+
+  ROUNDS: do
+    !$OMP PARALLEL DO PRIVATE(it,ib,i,j,k,m, zdum,cdum, rval, fail) &
+    !$OMP PRIVATE(Udum,xdum,ydum,gdum) &
+    !$OMP SHARED(nvt,erel,ewin,nat,at,zref,zmat,na,nb,nc,cnref,xyzref ) &
+    !$OMP SHARED(cthr,rthrbohr,xyzblk,rvalblk,statblk,nblk,ipos,jpos,iend) &
+    !$OMP SCHEDULE(static,1)
+    do it = 1,nvt
+      ib = 0
+      i = ipos(it)
+      j = jpos(it)
+      do while (ib < npb.and.i <= iend(it))
+        if (erel(i) > ewin) then
+          i = i+1
+          j = 0
+          cycle
+        end if
+        j = j+1
+        if (j > i-1) then
+          ib = ib+1
+          statblk(ib,it) = 2 !> all pairs of row i are done
+          i = i+1
+          j = 0
+          cycle
+        end if
+        if (erel(j) > ewin) cycle
+        ib = ib+1
+        statblk(ib,it) = 1  !> discarded, unless it passes the checks below
+        !>-- new structure generation
+        do m = 1,nat
+          !>-- new internal coords
+          do k = 1,3
+            zdum(k,m) = real(zref(k,m)+zmat(k,m,j)-zmat(k,m,i),wp)
+          end do
+          !>-- prevent linear bends
+          if (pi-zdum(2,m) .lt. 0.001_wp) zdum(2,m) = pi-0.005_wp
+          if (zdum(2,m) .lt. 0.001_wp) zdum(2,m) = 0.005_wp
         end do
-        !>-- prevent linear bends
-        if (pi-zdum(2,m) .lt. 0.001_wp) zdum(2,m) = pi-0.005_wp
-        if (zdum(2,m) .lt. 0.001_wp) zdum(2,m) = 0.005_wp
+        call GMETRY(nat,zdum,cdum,na,nb,nc,fail)
+        !>--- checks
+        if (fail) cycle
+        call cn_ycoord2(nat,rcov,at,cdum,cnref,100.d0,cthr,fail) !> CN clashes
+        if (fail) cycle
+        call rmsd(nat,cdum,xyzref,0,Udum,xdum,ydum,rval,.false.,gdum)
+        !call poor_mans_rmsd(nat,xyzref,cdum,rval)
+        if (rval <= rthrbohr) cycle
+        statblk(ib,it) = 0  !> a new structure
+        rvalblk(ib,it) = rval
+        xyzblk(:,:,ib,it) = cdum
       end do
-      call GMETRY(nat,zdum,cdum,na,nb,nc,fail)
-      !>--- checks
-      if (fail) then
-        !$omp atomic
-        ierr = ierr+1
-        cycle
-      end if
-      call cn_ycoord2(nat,rcov,at,cdum,cnref,100.d0,cthr,fail) !> CN clashes
-      if (fail) then
-        !$omp atomic
-        ierr = ierr+1
-        cycle
-      end if
-      call rmsd(nat,cdum,xyzref,0,Udum,xdum,ydum,rval,.false.,gdum)
-      !call poor_mans_rmsd(nat,xyzref,cdum,rval)
-      if (rval <= rthrbohr) then
-        !$omp atomic
-        ierr = ierr+1
-        cycle
-      else
-        !$omp atomic
+      nblk(it) = ib
+      ipos(it) = i
+      jpos(it) = j
+    end do
+    !$OMP END PARALLEL DO
+    if (all(nblk(:) == 0)) exit ROUNDS
+
+    do ib = 1,npb
+      do it = 1,nvt
+        if (ib > nblk(it)) cycle
+        if (statblk(ib,it) == 2) then
+          !>-- checkpoint printout (after each row i)
+          if(huge_number)then
+          if (pr .and.((float(ntaken)/float(maxgen2)) >= ncheck).and. .not.stop_crossing) then
+            ncheck = ncheck+ncheckstep
+            if (ncheck > 1.0_wp) ncheck = 1.0_wp
+            write (stdout,'(f6.1," % done")') (float(ntaken)/float(maxgen2))*100.0_wp
+          end if
+          else
+          if (pr .and.((ncount/nmaxref) >= ncheck)) then
+            ncheck = ncheck+ncheckstep
+            if (ncheck > 1.0_wp) ncheck = 1.0_wp
+            write (stdout,'(f6.1," % done")') (ncount/nmaxref)*100.0_wp
+          end if
+          endif
+          cycle
+        end if
+        ncount = ncount+1.0_wp
+        if (statblk(ib,it) == 1) then
+          ierr = ierr+1
+          cycle
+        end if
+        rval = rvalblk(ib,it)
         rcount = rcount+1
-        !$omp atomic
         rmsdavg = rmsdavg+rval
-      end if
-      !$omp critical
-      if (ntaken < 1) then
-        ntaken = ntaken+1
-        xyzgen(:,:,ntaken) = cdum
-        rms(ntaken) = rval
-      else
-        !> check if we have the generated structure already
-        fail = .false.
-        do m = 1,ntaken
-          !> check only those with a similar rmsd to the reference
-          if (abs(rms(m)-rval) < rthrbohr100 ) then
-            if (rmsdcheck) then !> variant 1: Cartesian RMSDs
-              call rmsd(nat,cdum,xyzgen(:,:,m),0,Udum,xdum,ydum,rval2,.false.,gdum)
-              if (rval2 < rthrbohr) then
+        if (ntaken < 1) then
+          ntaken = ntaken+1
+          xyzgen(:,:,ntaken) = xyzblk(:,:,ib,it)
+          rms(ntaken) = rval
+        else
+          !> check if we have the generated structure already
+          fail = .false.
+          do m = 1,ntaken
+            !> check only those with a similar rmsd to the reference
+            if (abs(rms(m)-rval) < rthrbohr100 ) then
+              if (rmsdcheck) then !> variant 1: Cartesian RMSDs
+                call rmsd(nat,xyzblk(:,:,ib,it),xyzgen(:,:,m),0,Udum,xdum,ydum,rval2,.false.,gdum)
+                if (rval2 < rthrbohr) then
+                  ident = ident+1
+                  fail = .true.
+                  exit
+                end if
+              else !> variant 2: crude approximation, discard it
                 ident = ident+1
                 fail = .true.
                 exit
               end if
-            else !> variant 2: crude approximation, discard it
-              ident = ident+1
-              fail = .true.
-              exit
             end if
-          end if
-        end do
-        if (fail) then
-          continue
-        else
-          if (ntaken < maxgen2) then
-            ntaken = ntaken+1
-            xyzgen(:,:,ntaken) = cdum
-            rms(ntaken) = rval
-          elseif(huge_number) then
-            stop_crossing = .true.
+          end do
+          if (fail) then
+            continue
           else
-            k = sdselect(ntaken,rms,rval)
-            if (k > 0) then
-              xyzgen(:,:,k) = cdum
-              rms(k) = rval
+            if (ntaken < maxgen2) then
+              ntaken = ntaken+1
+              xyzgen(:,:,ntaken) = xyzblk(:,:,ib,it)
+              rms(ntaken) = rval
+            elseif(huge_number) then
+              stop_crossing = .true.
+            else
+              k = sdselect(ntaken,rms,rval)
+              if (k > 0) then
+                xyzgen(:,:,k) = xyzblk(:,:,ib,it)
+                rms(k) = rval
+              end if
             end if
           end if
         end if
-      end if
-      !$omp end critical
+        !> enough structures: the remaining pairs are skipped
+        if (stop_crossing) exit ROUNDS
+      end do
     end do
-    !>-- checkpoint printout
-    !$omp critical
-    if(huge_number)then
-    if (pr .and.((float(ntaken)/float(maxgen2)) >= ncheck).and. .not.stop_crossing) then
-      ncheck = ncheck+ncheckstep
-      if (ncheck > 1.0_wp) ncheck = 1.0_wp
-      write (stdout,'(f6.1," % done")') (float(ntaken)/float(maxgen2))*100.0_wp
-    end if
-    else
-    if (pr .and.((ncount/nmaxref) >= ncheck)) then
-      ncheck = ncheck+ncheckstep
-      if (ncheck > 1.0_wp) ncheck = 1.0_wp
-      write (stdout,'(f6.1," % done")') (ncount/nmaxref)*100.0_wp
-    end if
-    endif
-    !$omp end critical
-  end do
-!$OMP END DO
-!$OMP END PARALLEL
+  end do ROUNDS
+  deallocate (iend,jpos,ipos,nblk,statblk,rvalblk,xyzblk)
   if(pr.and.(ntaken > 0)) write (stdout,'(" finished.")')
   rmsdavg = rmsdavg/float(rcount)
 
