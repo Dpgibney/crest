@@ -80,7 +80,7 @@ contains  !> MODULE PROCEDURES START HERE
     call engrad(molnew,calc,etot,grd,iostatus)
 
     !> optimization
-    select case (calc%opt_engine)
+    select case (calc%engine())
     case ( 0)
        !> etot and grd of the singlepoint above are used for the first step,
        !> unless that calculation failed (then ANCOPT repeats it, as before)
@@ -111,7 +111,7 @@ contains  !> MODULE PROCEDURES START HERE
     real(wp) :: ethr,gthr
 
     write (ich,'(1x,a)',advance='no') 'Optimization engine: '
-    select case (calc%opt_engine)
+    select case (calc%engine())
     case ( 0)
       write (ich,'(a)') 'ANCOPT'
     case ( 1)
@@ -127,7 +127,7 @@ contains  !> MODULE PROCEDURES START HERE
     case default
       write(ich,'(a)') 'Unknown'
     end select
-    if (calc%opt_engine >= 0) then
+    if (calc%engine() >= 0) then
       write (ich,'(1x,a)',advance='no') 'Hessian update type: '
       select case (calc%iupdat)
       case (0)

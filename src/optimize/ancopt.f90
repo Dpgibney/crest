@@ -156,7 +156,7 @@ contains  !> MODULE PROCEDURES START HERE
 !>--- print a summary of settings, if desired
     if (pr) then
       call print_optsummary(calc,tight,nvar,maxcycle,maxmicro, &
-      &                       ethr,gthr,linear,wr)
+      &                       ethr,gthr,linear,wr,eng=0)
     end if
 
 

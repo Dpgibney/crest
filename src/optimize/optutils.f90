@@ -314,13 +314,16 @@ contains  !> MODULE PROCEDURES START HERE
 !========================================================================================!
 
   subroutine print_optsummary(calc,tight,nvar,maxcycle,maxmicro, &
-      &                       ethr,gthr,linear,wr)
+      &                       ethr,gthr,linear,wr,eng)
     implicit none
     !> INPUT
     type(calcdata) :: calc
     integer,intent(in) :: tight,maxcycle,maxmicro,nvar
     real(wp),intent(in) :: ethr,gthr
     logical,intent(in) :: linear,wr
+    !> the engine that prints this, if it is not the one of calc (ANCOPT doing an
+    !> optimization that the L-BFGS engine handed on)
+    integer,intent(in),optional :: eng
     !> LOCAL
     integer :: iupdat,engine
     real(wp) :: hlow,hmax,maxdispl,s6
@@ -336,7 +339,8 @@ contains  !> MODULE PROCEDURES START HERE
                                   '(10x,"│",3x,a,a18,      10x,"│")'
 
 !>--- set params
-    engine = calc%opt_engine
+    engine = calc%engine()
+    if (present(eng)) engine = eng
     iupdat = calc%iupdat
     hlow = calc%hlow_opt !> 0.01 in ancopt, 0.002 too small
     hmax = calc%hmax_opt
@@ -381,6 +385,8 @@ contains  !> MODULE PROCEDURES START HERE
     select case (engine)
     case (0)
       write (*,intfmt) "ANC micro-cycles  ",maxmicro
+    case (1)
+      write (*,intfmt) "steps per Hessian ",maxmicro
     end select
 
     write (*,intfmt) "degrees of freedom",nvar
@@ -430,6 +436,10 @@ contains  !> MODULE PROCEDURES START HERE
       write (*,dblfmt) "maximium RF displ.",maxdispl,"    "
       write (*,scifmt) "Hlow (freq-cutoff)",hlow,"     "
       write (*,dblfmt) "Hmax (freq-cutoff)",hmax,"    "
+      write (*,dblfmt) "S6 in model hess. ",s6,"    "
+    case (1)
+      write (*,dblfmt) "maximium RF displ.",maxdispl,"    "
+      write (*,scifmt) "Hlow (freq-cutoff)",hlow,"     "
       write (*,dblfmt) "S6 in model hess. ",s6,"    "
     case (2)
       write (*,dblfmt) "maximium RF displ.",maxdispl,"    "

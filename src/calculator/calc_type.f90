@@ -250,7 +250,8 @@ module calc_type
     logical  :: average_conv = .false.
     logical  :: tsopt = .false.
     integer  :: iupdat = 0  !> 0=BFGS, 1=Powell, 2=SR1, 3=Bofill, 4=Schlegel
-    integer  :: opt_engine = 0 !> default: ANCOPT
+    integer  :: opt_engine = -99 !> 0=ANCOPT, 1=L-BFGS, 2=RFO, -1=gradient descent;
+                                 !> -99: not set, see calcdata%engine() for the default
     logical  :: anc_sp = .false. !> ANCOPT: diagonalize the model Hessian in single precision
 
 !>--- GFN0* data, needed for special MECP application
@@ -287,6 +288,7 @@ module calc_type
     procedure :: decrease_charge => calculation_decrease_charge
     procedure :: dealloc_params => calculation_deallocate_params
     procedure :: new_structure => calculation_new_structure
+    procedure :: engine => calculation_engine
   end type calcdata
 
   public :: get_dipoles
@@ -323,7 +325,7 @@ contains  !>--- Module routines start here
     self%average_conv = .false.
     self%tsopt = .false.
     self%iupdat = 0  !> 0=BFGS, 1=Powell, 2=SR1, 3=Bofill, 4=Schlegel
-    self%opt_engine = 0 !> default: ANCOPT
+    self%opt_engine = -99 !> not set (default engine, see calcdata%engine())
     self%anc_sp = .false.
 
     self%pr_energies = .false.
@@ -363,6 +365,30 @@ contains  !>--- Module routines start here
       end do
     end if
   end subroutine calculation_deallocate_params
+
+!=========================================================================================!
+
+  function calculation_engine(self) result(engine)
+!*************************************************************
+!* The geometry optimization engine to use: the one that was
+!* asked for (opt_engine in the input file, --optengine), and
+!* otherwise L-BFGS (1), the quasi-Newton optimizer without ANC
+!* of src/optimize/lbfgs.f90. It hands optimizations with
+!* settings it does not implement (frozen atoms, exact_rf,
+!* Hessian updates other than BFGS, linear molecules) to ANCOPT
+!* itself. ANCOPT (0) was the default before; it still is if
+!* its single precision option (anc_sp) was asked for.
+!*************************************************************
+    class(calcdata),intent(in) :: self
+    integer :: engine
+    if (self%opt_engine /= -99) then
+      engine = self%opt_engine
+    else if (self%anc_sp) then
+      engine = 0
+    else
+      engine = 1
+    end if
+  end function calculation_engine
 
 !=========================================================================================!
 

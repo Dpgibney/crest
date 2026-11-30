@@ -168,9 +168,9 @@ contains  !> MODULE PROCEDURES START HERE
     mmax = max(2*micro0,1)
 
     if (pr) then
+      call print_optsummary(calc,tight,n3,maxcycle,maxmicro, &
+      &                       ethr,gthr,.false.,wr,eng=1)
       write (*,'(/,1x,a)') 'Quasi-Newton optimization in Cartesian coordinates (ANCOPT without ANC)'
-      write (*,'(1x,a,es10.3,a,es10.3,a,i0,a,i0)') 'Ethr ',ethr,'  Gthr ',gthr, &
-      &  '  maxcycle ',maxcycle,'  steps per model Hessian ',maxmicro
     end if
 
     !$omp critical
