@@ -118,7 +118,10 @@ contains  !> MODULE PROCEDURES START HERE
       acc = 0.01d0
     end select
     maxcycle = min(maxcycle,10000)
-    maxcycle = max(maxcycle,200)
+    !> At least 400 cycles (it was 200). An optimization that reaches the limit is dropped
+    !> from the ensemble; of 272 that reached 200 cycles in conformer searches of 32 to 196
+    !> atoms, 271 converged within 400 (and the last one within 800).
+    maxcycle = max(maxcycle,400)
 !> user-defined overwrites
     if (calc%maxcycle <= 0) then
       calc%maxcycle = maxcycle

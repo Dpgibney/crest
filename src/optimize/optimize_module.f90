@@ -103,11 +103,12 @@ contains  !> MODULE PROCEDURES START HERE
 
 !========================================================================================!
 
-  subroutine print_opt_data(calc,ich)
+  subroutine print_opt_data(calc,ich,nat)
     implicit none
     type(calcdata) :: calc
     integer,intent(in) :: ich
-    integer :: tight
+    integer,intent(in),optional :: nat !> number of atoms, for the cycle limit
+    integer :: tight,n,maxcycle_set
     real(wp) :: ethr,gthr
 
     write (ich,'(1x,a)',advance='no') 'Optimization engine: '
@@ -144,11 +145,21 @@ contains  !> MODULE PROCEDURES START HERE
     end if
 
     tight = calc%optlev
-    call get_optthr(0,tight,calc,ethr,gthr)
+    !> get_optthr puts the cycle limit for n atoms and this level into calc if calc has
+    !> none. That is for the optimizers; from here, where the settings are only printed,
+    !> it must not stay in calc: this routine used to call it for zero atoms, which left
+    !> the minimum of 200 cycles in calc for every level and every size of molecule.
+    n = 0
+    if (present(nat)) n = nat
+    maxcycle_set = calc%maxcycle
+    call get_optthr(n,tight,calc,ethr,gthr)
     write (ich,'(1x,a,e10.3,a,e10.3,a)') 'E/G convergence criteria: ',&
     & ethr,' Eh,',gthr,' Eh/a0'
 
-    write (ich,'(1x,a,i0)') 'maximum optimization steps: ',calc%maxcycle
+    if (present(nat).or.maxcycle_set > 0) then
+      write (ich,'(1x,a,i0)') 'maximum optimization steps: ',calc%maxcycle
+    end if
+    calc%maxcycle = maxcycle_set
      
   end subroutine print_opt_data
 
