@@ -661,6 +661,10 @@ subroutine discardbroken(ch,env,topocheck,nat,nall,at,xyz,comments,newnall)
   logical :: distok,distcheck
   real(wp) :: cnorm
   logical :: dissoc
+  logical,allocatable :: broken(:)
+  !> work arrays of one thread
+  real(wp),allocatable :: c1t(:,:),cnt(:),bondt(:,:)
+  integer,allocatable :: at0t(:),atdumt(:)
 
   !>--- if we don't wish to include all atoms:
   substruc = (nat .ne. env%rednat.and.env%subRMSD)
@@ -690,32 +694,45 @@ subroutine discardbroken(ch,env,topocheck,nat,nall,at,xyz,comments,newnall)
   call mreclm(frag0,nat0,at0,c0,atdum,bond,rcov,cn)
 
   allocate (order(nall),orderref(nall))
-  !>--- loop over the structures
-  newnall = 0
-  llan = nall
+  allocate (broken(nall),source=.false.)
+  !>--- loop over the structures: each one is checked on its own (in parallel)
+  !$omp parallel default(shared) &
+  !$omp private(j,erj,distok,cnorm,dissoc,frag,c1t,cnt,bondt,at0t,atdumt)
+  allocate (c1t(3,nat0),cnt(nat0),bondt(nat0,nat0),at0t(nat0),atdumt(nat0))
+  at0t(:) = at0(:)
+  !$omp do schedule(dynamic,8)
   do j = 1,nall
     erj = grepenergy(comments(j)) !> get energy of structure j
     if (.not.substruc) then
-      c1(:,:) = xyz(:,:,j)/bohr
+      c1t(:,:) = xyz(:,:,j)/bohr
     else
-      call maskedxyz(nat,nat0,xyz(:,:,j),c1,at,at0,env%includeRMSD)
-      c1 = c1/bohr
+      call maskedxyz(nat,nat0,xyz(:,:,j),c1t,at,at0t,env%includeRMSD)
+      c1t = c1t/bohr
     end if
-    distok = distcheck(nat0,c1) !> distance check
-    cnorm = sum(abs(c1))        !> clash check
+    distok = distcheck(nat0,c1t) !> distance check
+    cnorm = sum(abs(c1t))        !> clash check
 
     !>--- further checks: dissociation?
     dissoc = .false.
     if (abs(erj) .gt. 1.0d-6.and.cnorm .gt. 1.0d-6 &
     &   .and.distok.and.topocheck) then
       dissoc = .false.
-      call mreclm(frag,nat0,at0,c1,atdum,bond,rcov,cn)
+      call mreclm(frag,nat0,at0t,c1t,atdumt,bondt,rcov,cnt)
       if (frag .gt. frag0) then
         dissoc = .true.
       end if
     end if
 
-    if (dissoc.or.(cnorm .lt. 1.0d-6).or.(.not.distok)) then
+    broken(j) = (dissoc.or.(cnorm .lt. 1.0d-6).or.(.not.distok))
+  end do
+  !$omp end do
+  deallocate (atdumt,at0t,bondt,cnt,c1t)
+  !$omp end parallel
+
+  newnall = 0
+  llan = nall
+  do j = 1,nall
+    if (broken(j)) then
       !>--- move broken structures to the end of the matrix
       orderref(j) = llan
       llan = llan-1
@@ -725,6 +742,7 @@ subroutine discardbroken(ch,env,topocheck,nat,nall,at,xyz,comments,newnall)
       orderref(j) = newnall
     end if
   end do
+  deallocate (broken)
 
   !>--- sort the xyz array (only if structures have been discarded)
   if (newnall .lt. nall) then
@@ -789,6 +807,11 @@ subroutine cregen_topocheck(ch,env,checkez,nat,nall,at,xyz,comments,newnall)
   real(wp),allocatable :: ezdihedref(:)
   real(wp),allocatable :: ezdihed(:)
   real(wp) :: winkeldiff
+  logical,allocatable :: mismatch(:),ezfail(:)
+  !> work arrays of one thread
+  real(wp),allocatable :: c1t(:,:),cnt(:),bondt(:,:),ezdihedt(:)
+  integer,allocatable :: topot(:)
+  logical,allocatable :: neighmatt(:,:)
 
   !>--- read the reference structure
   allocate (cref(3,nat),atdum(nat))
@@ -829,44 +852,57 @@ subroutine cregen_topocheck(ch,env,checkez,nat,nall,at,xyz,comments,newnall)
 
   allocate (order(nall),orderref(nall))
   allocate (c1(3,nat))
-  !>--- loop over the structures
-  ccfail = 0
-  newnall = 0
-  llan = nall
+  allocate (mismatch(nall),ezfail(nall),source=.false.)
+  !>--- loop over the structures: each one is compared on its own (in parallel)
+  !$omp parallel default(shared) &
+  !$omp private(j,l,discard,winkeldiff,c1t,cnt,bondt,topot,neighmatt,ezdihedt)
+  allocate (c1t(3,nat),cnt(nat),bondt(nat,nat),topot(ntopo),neighmatt(nat,nat))
+  if (allocated(ezdihed)) allocate (ezdihedt(size(ezdihed)))
+  !$omp do schedule(dynamic,8)
   do j = 1,nall
-    c1(1:3,1:nat) = xyz(1:3,1:nat,j)/bohr
+    c1t(1:3,1:nat) = xyz(1:3,1:nat,j)/bohr
     !>--- generate topo and compare
     discard = .false.
-    cn = 0.0d0
-    bond = 0.0d0
-    call calc_ncoord(nat,at,c1,rcov,cn,400.0_wp,bond)
+    cnt = 0.0d0
+    bondt = 0.0d0
+    call calc_ncoord(nat,at,c1t,rcov,cnt,400.0_wp,bondt)
     if (allocated(env%excludeTOPO)) then
-      call bondtotopo_excl(nat,at,bond,cn,ntopo,topo,neighmat,env%excludeTOPO)
+      call bondtotopo_excl(nat,at,bondt,cnt,ntopo,topot,neighmatt,env%excludeTOPO)
     else
-      call bondtotopo(nat,at,bond,cn,ntopo,topo,neighmat)
+      call bondtotopo(nat,at,bondt,cnt,ntopo,topot,neighmatt)
     end if
     do l = 1,ntopo
-      if (toporef(l) .ne. topo(l)) then
+      if (toporef(l) .ne. topot(l)) then
         discard = .true.   !> if there is any mismatch in neighbor lists
         exit
       end if
     end do
     !>--- get E/Z info of C=C, discard isomers
     if (checkez.and..not.discard.and.ncc > 0) then
-      c1 = c1*bohr
-      call ezccdihed(nat,c1,ncc,ezat,ezdihed)
+      c1t = c1t*bohr
+      call ezccdihed(nat,c1t,ncc,ezat,ezdihedt)
       do l = 1,ncc
-        winkeldiff = ezdihedref(l)-ezdihed(l)
+        winkeldiff = ezdihedref(l)-ezdihedt(l)
         winkeldiff = abs(winkeldiff)
         if (winkeldiff > 90.0_wp) then
           discard = .true.
-          ccfail = ccfail+1
+          ezfail(j) = .true.
           exit
         end if
       end do
     end if
+    mismatch(j) = discard
+  end do
+  !$omp end do
+  if (allocated(ezdihedt)) deallocate (ezdihedt)
+  deallocate (neighmatt,topot,bondt,cnt,c1t)
+  !$omp end parallel
 
-    if (discard) then
+  ccfail = count(ezfail)
+  newnall = 0
+  llan = nall
+  do j = 1,nall
+    if (mismatch(j)) then
       !>-- move broken structures to the end of the matrix
       orderref(j) = llan
       llan = llan-1
@@ -875,6 +911,7 @@ subroutine cregen_topocheck(ch,env,checkez,nat,nall,at,xyz,comments,newnall)
       orderref(j) = newnall
     end if
   end do
+  deallocate (ezfail,mismatch)
 
   !>--- sort the xyz array (only if structures have been discarded)
   if (newnall .lt. nall) then
