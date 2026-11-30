@@ -40,7 +40,16 @@ program CREST
 
   intrinsic :: iargc,getarg
     LOGICAL :: overflow, division_by_zero, invalid_operation
+  interface
+    !> src/ompwait.c: idle OpenMP threads sleep by default (set before the OpenMP runtime
+    !> started); this takes the setting out of the environment of child processes again
+    function crest_wait_policy_restore() bind(C,name='crest_wait_policy_restore') result(wasset)
+      use iso_c_binding,only:c_int
+      integer(c_int) :: wasset
+    end function crest_wait_policy_restore
+  end interface
 
+  i = crest_wait_policy_restore()
   call initsignal() !SIGTERM catcher
 
 !=========================================================================================!

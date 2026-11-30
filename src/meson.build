@@ -87,4 +87,5 @@ srcs += files(
 
 prog += files(
   'crest_main.f90',
+  'ompwait.c',
 )

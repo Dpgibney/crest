@@ -90,6 +90,7 @@ list(APPEND srcs
 
 list(APPEND prog
   "${dir}/crest_main.f90"
+  "${dir}/ompwait.c"
 )
 
 set(srcs ${srcs} PARENT_SCOPE)
