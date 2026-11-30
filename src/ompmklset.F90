@@ -122,6 +122,19 @@ subroutine new_ompautoset(env,modus,maxjobs,parallel_jobs,cores_per_job)
     parallel_jobs = T
     cores_per_job = T
 
+  case ('job')
+    !> All threads for one calculation that runs on its own - except for GFN-FF through the
+    !> API. There the threads do not help (0 to 5% per energy call at 196 to 784 atoms,
+    !> slower for small molecules), and with more than one the result depends on thread
+    !> timing: OpenMP adds up the threads' parts of the energy and gradient in the order in
+    !> which they finish, so the last bits vary from run to run.
+    parallel_jobs = T
+    cores_per_job = T
+    if (gfnff_jobs()) then
+      parallel_jobs = 1
+      cores_per_job = 1
+    end if
+
   case ('min','serial')
     !> Both intern and environment variable threads to one (like a serial program)
     parallel_jobs = 1

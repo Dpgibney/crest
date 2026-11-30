@@ -292,8 +292,9 @@ subroutine trialOPT_calculator(env)
   real(wp),allocatable :: grd(:,:)
   logical :: success,pr,wr
 
-!>--- get all available threads
-  call new_ompautoset(env,'max',0,T,Tn)
+!>--- get all available threads (one thread for GFN-FF, see new_ompautoset: with several
+!>    the optimized structure, and with it the whole search, differs from run to run)
+  call new_ompautoset(env,'job',0,T,Tn)
 
 !>--- small header
   write (stdout,*)
