@@ -35,7 +35,7 @@
 !
 !=========================================================================================!
 module strucrd
-  use iso_fortran_env,only:wp => real64
+  use iso_fortran_env,only:wp => real64,int64
   use iso_c_binding
 !> simple geomerty and vector operations
   use geo
@@ -111,6 +111,7 @@ module strucrd
   public :: coord2xyz
 
   public :: rdensembleparam   !-- read Nat and Nall for a XYZ trajectory
+  public :: ensemble_fastparam,ensemble_fastread !-- the same for files in the plain form
   public :: rdensemble        !-- read a XYZ trajectory
   interface rdensemble
     module procedure rdensemble_conf1
@@ -244,12 +245,402 @@ module strucrd
   end type ensemble
 !=========================================================================================!
 !=========================================================================================!
+!>--- for the fast reading of ensemble files (see ensemble_fastparam)
+  character(len=1),parameter :: fastrd_nl = achar(10)
+  character(len=1),parameter :: fastrd_cr = achar(13)
+  integer(int64),parameter :: fastrd_maxsize = 2_int64**30
+  !> the powers of ten that a double represents exactly
+  real(wp),parameter :: fastrd_p10(0:22) = [ &
+  & 1.0e0_wp,1.0e1_wp,1.0e2_wp,1.0e3_wp,1.0e4_wp,1.0e5_wp,1.0e6_wp,1.0e7_wp, &
+  & 1.0e8_wp,1.0e9_wp,1.0e10_wp,1.0e11_wp,1.0e12_wp,1.0e13_wp,1.0e14_wp,1.0e15_wp, &
+  & 1.0e16_wp,1.0e17_wp,1.0e18_wp,1.0e19_wp,1.0e20_wp,1.0e21_wp,1.0e22_wp]
+  interface
+    function fastrd_strtod(nptr,endptr) bind(C,name='strtod') result(val)
+      import :: c_double,c_char,c_ptr
+      character(kind=c_char),intent(in) :: nptr(*)
+      type(c_ptr),value :: endptr
+      real(c_double) :: val
+    end function fastrd_strtod
+  end interface
+
 contains  !> MODULE PROCEDURES START HERE
 !=========================================================================================!
 !=========================================================================================!
 !  1. ROUTINES FOR READING ENTIRE ENSEMBLES (OR TRAJECTORIES)
 !=========================================================================================!
 !=========================================================================================!
+
+!=========================================================================================!
+!  FAST READING OF ENSEMBLE FILES IN THE PLAIN XYZ FORM
+!
+!  The routines below read a whole file into memory and take it apart by hand, which is
+!  several times faster than the record-wise list-directed reads of rdensembleparam and
+!  rdensemble. They accept only the plain form that CREST (and most other programs)
+!  write: for every structure
+!      <blanks><number of atoms><blanks>
+!      <any comment>
+!      <blanks><symbol of 1-2 letters> <x> <y> <z>[ <anything>]      (for every atom)
+!  where x, y, z are numbers of the form [+-]digits[.digits][e[+-]digits] and the items
+!  are separated by blanks only. For such a file they give exactly what the old routines
+!  give (the numbers are converted to the nearest double, like the run-time library
+!  does). For any other file - tabs, commas, blank or missing lines, labels like C12,
+!  Fortran D exponents, carriage returns, a last line without line feed, more than
+!  1 GiB, ... - they return ok = .false. and the callers use the old code, unchanged.
+!=========================================================================================!
+
+  subroutine ensemble_slurp(fname,buf,ok)
+!*****************************************************
+!* The bytes of a file (if it is not empty, not larger
+!* than fastrd_maxsize and ends with a line feed).
+!*****************************************************
+    implicit none
+    character(len=*),intent(in) :: fname
+    character(len=:),allocatable,intent(out) :: buf
+    logical,intent(out) :: ok
+    integer :: ich,io,n
+    integer(int64) :: fsize
+    logical :: ex
+    ok = .false.
+    inquire (file=fname,exist=ex)
+    if (.not.ex) return
+    open (newunit=ich,file=fname,access='stream',form='unformatted',status='old', &
+    &     action='read',iostat=io)
+    if (io /= 0) return
+    inquire (unit=ich,size=fsize)
+    if (fsize >= 1.and.fsize <= fastrd_maxsize) then
+      n = int(fsize)
+      allocate (character(len=n) :: buf,stat=io)
+      if (io == 0) then
+        read (ich,iostat=io) buf
+        if (io == 0) ok = (buf(n:n) == fastrd_nl)
+      end if
+    end if
+    close (ich)
+  end subroutine ensemble_slurp
+
+  subroutine fastrd_natline(buf,p,num,ok)
+!*****************************************************
+!* The line that starts at position p of buf, if it
+!* holds an unsigned number and nothing else. p is then
+!* moved to the next line.
+!*****************************************************
+    implicit none
+    character(len=*),intent(in) :: buf
+    integer,intent(inout) :: p
+    integer,intent(out) :: num
+    logical,intent(out) :: ok
+    integer :: q,c,nd
+    ok = .false.
+    num = 0
+    q = p
+    do while (buf(q:q) == ' ')
+      q = q+1
+    end do
+    nd = 0
+    do
+      c = iachar(buf(q:q))-48
+      if (c < 0.or.c > 9) exit
+      nd = nd+1
+      if (nd > 9) return
+      num = num*10+c
+      q = q+1
+    end do
+    if (nd < 1.or.num < 1) return
+    do while (buf(q:q) == ' ')
+      q = q+1
+    end do
+    if (buf(q:q) /= fastrd_nl) return
+    p = q+1
+    ok = .true.
+  end subroutine fastrd_natline
+
+  subroutine fastrd_comment(buf,p,a,b,ok)
+!*****************************************************
+!* The line that starts at position p of buf is
+!* buf(a:b) (b = a-1 if it is empty); p is moved to the
+!* next line. A carriage return counts as the end of a
+!* line for the run-time library: not handled here.
+!*****************************************************
+    implicit none
+    character(len=*),intent(in) :: buf
+    integer,intent(inout) :: p
+    integer,intent(out) :: a,b
+    logical,intent(out) :: ok
+    integer :: q
+    ok = .false.
+    a = p
+    b = p-1
+    q = p
+    do while (buf(q:q) /= fastrd_nl)
+      if (buf(q:q) == fastrd_cr) return
+      q = q+1
+    end do
+    b = q-1
+    p = q+1
+    ok = .true.
+  end subroutine fastrd_comment
+
+  subroutine fastrd_num(buf,q,conv,val,ok)
+!*****************************************************
+!* A number [+-]digits[.digits][e[+-]digits] at
+!* position q of buf, followed by a blank or a line
+!* feed; q is then the position after it. With conv
+!* its value is returned: the double nearest to the
+!* decimal number. If the digits are an integer below
+!* 2**53 and the power of ten is at most 22, both are
+!* exact doubles and one division or multiplication
+!* gives that (Clinger 1990); otherwise strtod does,
+!* which is what list-directed input uses.
+!*****************************************************
+    implicit none
+    character(len=*),intent(in) :: buf
+    integer,intent(inout) :: q
+    logical,intent(in) :: conv
+    real(wp),intent(out) :: val
+    logical,intent(out) :: ok
+    integer(int64) :: mant
+    integer :: q0,c,nd,nfrac,ex,nde,k
+    logical :: neg,eneg
+    ok = .false.
+    val = 0.0_wp
+    q0 = q
+    c = iachar(buf(q:q))
+    neg = (c == 45)
+    if (c == 45.or.c == 43) q = q+1
+    mant = 0_int64
+    nd = 0
+    nfrac = 0
+    do
+      c = iachar(buf(q:q))-48
+      if (c < 0.or.c > 9) exit
+      nd = nd+1
+      if (nd <= 18) mant = mant*10_int64+int(c,int64)
+      q = q+1
+    end do
+    if (buf(q:q) == '.') then
+      q = q+1
+      do
+        c = iachar(buf(q:q))-48
+        if (c < 0.or.c > 9) exit
+        nd = nd+1
+        nfrac = nfrac+1
+        if (nd <= 18) mant = mant*10_int64+int(c,int64)
+        q = q+1
+      end do
+    end if
+    if (nd < 1) return
+    ex = 0
+    if (buf(q:q) == 'e'.or.buf(q:q) == 'E') then
+      q = q+1
+      c = iachar(buf(q:q))
+      eneg = (c == 45)
+      if (c == 45.or.c == 43) q = q+1
+      nde = 0
+      do
+        c = iachar(buf(q:q))-48
+        if (c < 0.or.c > 9) exit
+        nde = nde+1
+        if (nde > 2) return
+        ex = ex*10+c
+        q = q+1
+      end do
+      if (nde < 1) return
+      if (eneg) ex = -ex
+    end if
+    if (buf(q:q) /= ' '.and.buf(q:q) /= fastrd_nl) return
+    if (q-q0 > 64) return
+    ok = .true.
+    if (.not.conv) return
+    k = ex-nfrac
+    if (nd <= 18.and.mant < 9007199254740992_int64.and.abs(k) <= 22) then
+      if (k < 0) then
+        val = real(mant,wp)/fastrd_p10(-k)
+      else
+        val = real(mant,wp)*fastrd_p10(k)
+      end if
+      if (neg) val = -val
+    else
+      val = fastrd_strtod(buf(q0:q0),c_null_ptr)
+    end if
+  end subroutine fastrd_num
+
+  subroutine fastrd_atomline(buf,p,conv,s1,s2,x,ok)
+!*****************************************************
+!* The line that starts at position p of buf, if it is
+!* "symbol x y z" in the plain form: the symbol is
+!* buf(s1:s2), the numbers are x (with conv). p is
+!* then moved to the next line.
+!*****************************************************
+    implicit none
+    character(len=*),intent(in) :: buf
+    integer,intent(inout) :: p
+    logical,intent(in) :: conv
+    integer,intent(out) :: s1,s2
+    real(wp),intent(out) :: x(3)
+    logical,intent(out) :: ok
+    integer :: q,c,m
+    logical :: good
+    ok = .false.
+    x = 0.0_wp
+    q = p
+    do while (buf(q:q) == ' ')
+      q = q+1
+    end do
+    s1 = q
+    s2 = q-1
+    c = iachar(buf(q:q))
+    if (.not.((c >= 65.and.c <= 90).or.(c >= 97.and.c <= 122))) return
+    q = q+1
+    c = iachar(buf(q:q))
+    if ((c >= 65.and.c <= 90).or.(c >= 97.and.c <= 122)) q = q+1
+    s2 = q-1
+    do m = 1,3
+      !> blanks have to follow the symbol and the first two numbers
+      if (buf(q:q) /= ' ') return
+      do while (buf(q:q) == ' ')
+        q = q+1
+      end do
+      call fastrd_num(buf,q,conv,x(m),good)
+      if (.not.good) return
+    end do
+    !> the four items have to be within the 512 characters that rdensemble reads of a line
+    if (q-p > 512) return
+    !> the rest of the line is ignored, as list-directed input does
+    do while (buf(q:q) /= fastrd_nl)
+      if (buf(q:q) == fastrd_cr) return
+      q = q+1
+    end do
+    p = q+1
+    ok = .true.
+  end subroutine fastrd_atomline
+
+  subroutine ensemble_fastparam(fname,nat,nall,conform,ok)
+!*****************************************************
+!* What rdensembleparam determines (largest number of
+!* atoms, number of structures, do all structures have
+!* as many atoms as the first), for a file in the plain
+!* form. Otherwise ok is .false. and nothing is set.
+!*****************************************************
+    implicit none
+    character(len=*),intent(in) :: fname
+    integer,intent(inout) :: nat
+    integer,intent(inout) :: nall
+    logical,intent(inout) :: conform
+    logical,intent(out) :: ok
+    character(len=:),allocatable :: buf
+    integer :: n,p,dum,j,natmax,natref,ns,s1,s2,a,b
+    real(wp) :: x(3)
+    logical :: good,conf
+    ok = .false.
+    call ensemble_slurp(fname,buf,good)
+    if (.not.good) return
+    n = len(buf)
+    p = 1
+    natmax = 0
+    natref = 0
+    ns = 0
+    conf = .true.
+    do while (p <= n)
+      call fastrd_natline(buf,p,dum,good)
+      if (.not.good.or.p > n) return
+      call fastrd_comment(buf,p,a,b,good)
+      if (.not.good) return
+      do j = 1,dum
+        if (p > n) return
+        call fastrd_atomline(buf,p,.false.,s1,s2,x,good)
+        if (.not.good) return
+      end do
+      if (ns == 0) natref = dum
+      natmax = max(natmax,dum)
+      if (dum /= natref) conf = .false.
+      ns = ns+1
+    end do
+    nat = natmax
+    nall = ns
+    conform = conf
+    ok = .true.
+  end subroutine ensemble_fastparam
+
+  subroutine ensemble_fastread(fname,nat,nall,at,xyz,ok,eread,comments)
+!*****************************************************
+!* What rdensemble reads (the first nall structures of
+!* nat atoms each: coordinates, atom types of the last
+!* one, and the energies or the comment lines), for a
+!* file whose first nall structures are in the plain
+!* form and have nat atoms. Otherwise ok is .false.;
+!* at and comments are unchanged then, xyz and eread
+!* may have been written to (rdensemble sets all of
+!* them anew).
+!*****************************************************
+    implicit none
+    character(len=*),intent(in) :: fname
+    integer,intent(in) :: nat
+    integer,intent(in) :: nall
+    integer,intent(inout) :: at(:)
+    real(wp),intent(inout) :: xyz(:,:,:)
+    logical,intent(out) :: ok
+    real(wp),intent(inout),optional :: eread(:)
+    character(len=*),intent(inout),optional :: comments(:)
+    character(len=:),allocatable :: buf
+    character(len=:),allocatable :: ctmp(:)
+    character(len=2),allocatable :: symprev(:)
+    character(len=2) :: cs
+    integer,allocatable :: attmp(:)
+    integer :: n,p,dum,i,j,s1,s2,a,b
+    logical :: good
+    ok = .false.
+    if (nat < 1.or.nall < 1) return
+    if (size(xyz,1) /= 3.or.size(xyz,2) < nat.or.size(xyz,3) < nall) return
+    if (size(at) < nat) return
+    if (present(eread)) then
+      if (size(eread) < nall) return
+    end if
+    if (present(comments)) then
+      if (size(comments) < nall) return
+    end if
+    call ensemble_slurp(fname,buf,good)
+    if (.not.good) return
+    n = len(buf)
+
+    !> what rdensemble sets to zero and does not read
+    if (size(xyz,2) /= nat.or.size(xyz,3) /= nall) xyz = 0.0_wp
+    if (present(eread)) then
+      if (size(eread) /= nall) eread = 0.0_wp
+    end if
+    allocate (attmp(nat),source=0)
+    allocate (symprev(nat))
+    symprev(:) = '  '
+    if (present(comments)) allocate (character(len=len(comments)) :: ctmp(nall))
+
+    p = 1
+    do i = 1,nall
+      if (p > n) return
+      call fastrd_natline(buf,p,dum,good)
+      if (.not.good.or.p > n) return
+      if (dum /= nat) return
+      call fastrd_comment(buf,p,a,b,good)
+      if (.not.good) return
+      !> rdensemble has the first 512 characters of this line
+      b = min(b,a+511)
+      if (present(eread)) eread(i) = grepenergy(buf(a:b))
+      if (present(comments)) ctmp(i) = buf(a:b)
+      do j = 1,nat
+        if (p > n) return
+        call fastrd_atomline(buf,p,.true.,s1,s2,xyz(1:3,j,i),good)
+        if (.not.good) return
+        cs = buf(s1:s2)
+        if (cs /= symprev(j)) then
+          attmp(j) = e2i(cs)
+          symprev(j) = cs
+        end if
+      end do
+    end do
+
+    at(1:nat) = attmp(1:nat)
+    if (present(comments)) comments(1:nall) = ctmp(1:nall)
+    ok = .true.
+  end subroutine ensemble_fastread
+
 
 !==================================================================!
 ! subroutine rdensembleparam
@@ -278,6 +669,12 @@ contains  !> MODULE PROCEDURES START HERE
     integer :: i,j,k,ich,io
     logical :: ex
     character(len=10) :: str
+    !> files in the plain form are counted without list-directed reads
+    call ensemble_fastparam(fname,nat,nall,conformdum,ex)
+    if (ex) then
+      if (present(conform)) conform = conformdum
+      return
+    end if
     conformdum = .true.
     nat = 0
     nall = 0
@@ -331,8 +728,13 @@ contains  !> MODULE PROCEDURES START HERE
       call rdensembleparam(fname,nat,nall)
     end if
     if (.not.allocated(xyz)) allocate (xyz(3,nat,nall))
-    if (.not.allocated(at)) allocate (at(nat))
+    !> (zero: atoms that are not read - structures of different size - were undefined)
+    if (.not.allocated(at)) allocate (at(nat),source=0)
     if (.not.allocated(eread)) allocate (eread(nall))
+
+    !> files in the plain form are read without list-directed reads
+    call ensemble_fastread(fname,nat,nall,at,xyz,ex,eread=eread)
+    if (ex) return
 
     eread = 0.0_wp
     xyz = 0.0_wp
@@ -390,7 +792,11 @@ contains  !> MODULE PROCEDURES START HERE
       call rdensembleparam(fname,nat,nall)
     end if
     if (.not.allocated(xyz)) allocate (xyz(3,nat,nall))
-    if (.not.allocated(at)) allocate (at(nat))
+    !> (zero: atoms that are not read - structures of different size - were undefined)
+    if (.not.allocated(at)) allocate (at(nat),source=0)
+    !> files in the plain form are read without list-directed reads
+    call ensemble_fastread(fname,nat,nall,at,xyz,ex)
+    if (ex) return
     io = 0
     xyz = 0.0_wp
     open (newunit=ich,file=fname)
@@ -444,6 +850,9 @@ contains  !> MODULE PROCEDURES START HERE
     integer :: dum,nallnew
     character(len=512) :: line
     character(len=6) :: sym
+    !> files in the plain form are read without list-directed reads
+    call ensemble_fastread(fname,nat,nall,at,xyz,ex,comments=comments)
+    if (ex) return
     io = 0
     xyz = 0.0_wp
     k = 0
@@ -2304,6 +2713,14 @@ contains  !> MODULE PROCEDURES START HERE
     real(wp) :: energy
     character(len=:),allocatable :: atmp
     integer :: i,io,k
+    logical :: plain
+    !> the usual forms (a number, possibly after a label like "Etot=") without
+    !> list-directed reads
+    call grepenergy_plain(line,energy,plain)
+    if (plain) then
+      grepenergy = energy
+      return
+    end if
     atmp = trim(line)
     energy = 0.0_wp
     if (index(atmp,'energy=') .ne. 0) then
@@ -2333,6 +2750,52 @@ contains  !> MODULE PROCEDURES START HERE
     grepenergy = energy
     return
   end function grepenergy
+
+  subroutine grepenergy_plain(line,energy,ok)
+!*********************************************************************
+!* The energy of a comment line as grepenergy finds it, for lines that
+!* contain neither "energy=" nor "energy:" and start with a number in
+!* the plain form (see fastrd_num), possibly after a label like "Etot="
+!* or "Epot =". grepenergy tries to read a real from the line and
+!* removes the first character (and the blanks after it) until this
+!* works. For a letter other than i and n (Inf, NaN), for "=" and for
+!* ":" as first character the read always fails, so skipping these
+!* characters and converting the number that follows gives the same.
+!* ok is .false. for all other lines.
+!*********************************************************************
+    implicit none
+    character(len=*),intent(in) :: line
+    real(wp),intent(out) :: energy
+    logical,intent(out) :: ok
+    character(len=72) :: tok
+    integer :: n,q,c
+    ok = .false.
+    energy = 0.0_wp
+    n = len_trim(line)
+    if (n < 1) return
+    if (index(line(1:n),'energy=') /= 0) return
+    if (index(line(1:n),'energy:') /= 0) return
+    q = 1
+    do
+      do while (line(q:q) == ' ')
+        q = q+1
+      end do
+      c = iachar(line(q:q))
+      if (c >= 97.and.c <= 122) c = c-32
+      if ((c >= 65.and.c <= 90.and.c /= 73.and.c /= 78).or.c == 61.or.c == 58) then
+        !> a character that cannot start a real
+        q = q+1
+        if (q > n) return
+      else
+        exit
+      end if
+    end do
+    !> a copy with a blank at the end, which the number needs as its end
+    tok = line(q:min(n,q+70))
+    q = 1
+    call fastrd_num(tok,q,.true.,energy,ok)
+    if (.not.ok) energy = 0.0_wp
+  end subroutine grepenergy_plain
 
 !============================================================!
 ! count number of bonds from an wbo matrix
