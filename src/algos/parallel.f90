@@ -278,6 +278,11 @@ subroutine crest_oloop(env,nat,nall,at,xyz,eread,dump,customcalc)
   real(wp) :: percent,runtime
   type(calcdata),pointer :: mycalc
   type(timer) :: profiler
+  !> for writing the optimized structures in the order of the input
+  type(coord) :: wmol
+  integer :: nextw                       !> the next structure to be written
+  integer,allocatable :: wstate(:)       !> 0: not finished, 1: to be written, 2: nothing to write
+  real(wp),allocatable :: wgnorm(:),wetmp(:,:)
   integer :: T,Tn  !> threads and threads per core
   logical :: nested
 
@@ -335,6 +340,15 @@ subroutine crest_oloop(env,nat,nall,at,xyz,eread,dump,customcalc)
   if (dump) then
     open (newunit=ich,file=ensemblefile)
     open (newunit=ich2,file=ensembleelog)
+    !> The structures are written in the order of the input (each one as soon as all
+    !> those before it are finished), so that the file does not depend on which thread
+    !> finishes first.
+    allocate (wstate(nall),source=0)
+    allocate (wgnorm(nall),source=0.0_wp)
+    allocate (wmol%at(nat),wmol%xyz(3,nat))
+    wmol%nat = nat
+    wmol%at(:) = at(:)
+    nextw = 1
   end if
   call profiler%init(1)
   call profiler%start(1)
@@ -352,7 +366,8 @@ subroutine crest_oloop(env,nat,nall,at,xyz,eread,dump,customcalc)
 !>--- loop over ensemble
   !$omp parallel &
   !$omp shared(env,calculations,nat,nall,at,xyz,eread,grads,c,k,z,pr,wr,dump) &
-  !$omp shared(ich,ich2,mols,molsnew, nested,Tn)
+  !$omp shared(ich,ich2,mols,molsnew, nested,Tn) &
+  !$omp shared(wmol,nextw,wstate,wgnorm,wetmp)
   !$omp single
   do i = 1,nall
 
@@ -386,22 +401,43 @@ subroutine crest_oloop(env,nat,nall,at,xyz,eread,dump,customcalc)
     if (io == 0) then
       !>--- successful optimization (io==0)
       c = c+1
-      if (dump) then
-        gnorm = norm2(grads(:,:,job))
-        write (atmp,'(1x,"Etot=",f16.10,1x,"g norm=",f12.8)') energy,gnorm
-        molsnew(job)%comment = trim(atmp)
-        call molsnew(job)%append(ich)
-        call calc_eprint(calculations(job),energy,calculations(job)%etmp,gnorm,ich2)
-      end if
       eread(zcopy) = energy
       xyz(:,:,zcopy) = molsnew(job)%xyz(:,:)
+      if (dump) then
+        !>--- to be written (below), with its energies and gradient norm
+        wgnorm(zcopy) = norm2(grads(:,:,job))
+        if (.not.allocated(wetmp)) then
+          allocate (wetmp(size(calculations(job)%etmp),nall),source=0.0_wp)
+        end if
+        wetmp(:,zcopy) = calculations(job)%etmp(:)
+        wstate(zcopy) = 1
+      end if
     else if(io==calculations(job)%maxcycle .and. calculations(job)%anopt) then
       !>--- allow partial optimization?
       c = c+1
       eread(zcopy) = energy
       xyz(:,:,zcopy) = molsnew(job)%xyz(:,:)
+      if (dump) wstate(zcopy) = 2
     else
       eread(zcopy) = 1.0_wp
+      if (dump) wstate(zcopy) = 2
+    end if
+    !>--- write the finished structures, in the order of the input
+    if (dump) then
+      do while (nextw <= nall)
+        if (wstate(nextw) == 0) exit
+        if (wstate(nextw) == 1) then
+          gnorm = wgnorm(nextw)
+          write (atmp,'(1x,"Etot=",f16.10,1x,"g norm=",f12.8)') eread(nextw),gnorm
+          wmol%comment = trim(atmp)
+          wmol%xyz(:,:) = xyz(:,:,nextw)
+          call wmol%append(ich)
+          call calc_eprint(calculations(job),eread(nextw),wetmp(:,nextw),gnorm,ich2)
+          !>--- the coordinates as they are after the conversion to Angstroem and back
+          xyz(:,:,nextw) = wmol%xyz(:,:)
+        end if
+        nextw = nextw+1
+      end do
     end if
     k = k+1
     !>--- print progress
