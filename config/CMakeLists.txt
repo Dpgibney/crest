@@ -37,6 +37,7 @@ option(WITH_GFNFF   "Enable support for GFN-FF"   TRUE)
 option(WITH_LIBPVOL "Enable support for LIBPVOL"  TRUE)
 option(WITH_LWONIOM "Enable support for lwONIOM"  TRUE)
 option(WITH_TESTS   "Enable unit tests"           TRUE)
+option(WITH_QN_SINGLE "Quasi-Newton optimizer: Hessian-vector products from the single-precision factor (results change at rounding level)" FALSE)
 
 option(STATICBUILD  "Attempt to link everything statically" FALSE) 
 set(PYTHON_BINDINGS OFF CACHE BOOL "Disable python bindings for submodules that have them" FORCE)
@@ -103,6 +104,7 @@ set(gfnffvar "${WITH_GFNFF}")
 set(tblitevar "${WITH_TBLITE}")
 set(libpvolvar "${WITH_LIBPVOL}")
 set(lwoniomvar "${WITH_LWONIOM}")
+set(qnsinglevar "${WITH_QN_SINGLE}")
 
 configure_file(
   "${PROJECT_SOURCE_DIR}/assets/template/metadata.f90"

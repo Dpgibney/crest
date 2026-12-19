@@ -73,6 +73,11 @@ if(LAPACK_LIBRARIES)
   endif()
 endif()
 
+# Quasi-Newton optimizer: Hessian-vector products from the single-precision factor
+if(WITH_QN_SINGLE)
+  add_compile_definitions(CREST_QN_SINGLE)
+endif()
+
 # Fortran unit test interface (also used by other subprojects)
 if(NOT TARGET "test-drive::test-drive" AND WITH_TESTS)
    find_package("test-drive" REQUIRED)

@@ -20,6 +20,7 @@ srcs += files(
   'rfo.f90',
   'hessupdate.f90',
   'lbfgs.f90',
+  'lbfgs_build.F90',
   'modelhessian.f90',
   'modelhessian_kernels.c',
   'optimize_maths.f90',

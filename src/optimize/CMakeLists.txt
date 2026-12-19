@@ -22,6 +22,7 @@ list(APPEND srcs
   "${dir}/rfo.f90"
   "${dir}/hessupdate.f90"
   "${dir}/lbfgs.f90"
+  "${dir}/lbfgs_build.F90"
   "${dir}/modelhessian.f90"
   "${dir}/modelhessian_kernels.c"
   "${dir}/optimize_maths.f90"

@@ -73,3 +73,9 @@ option(
   description: 'build with lwONIOM integration',
 )
 
+option(
+  'qn_single',
+  type: 'boolean',
+  value: false,
+  description: 'quasi-Newton optimizer: Hessian-vector products from the single-precision factor (results change at rounding level)',
+)

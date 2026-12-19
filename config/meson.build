@@ -227,6 +227,11 @@ if get_option('WITH_GFN0')
  exe_deps += gfn0_dep
 endif
 
+# quasi-Newton optimizer: Hessian-vector products from the single-precision factor
+if get_option('qn_single')
+  add_project_arguments('-DCREST_QN_SINGLE', language: 'fortran')
+endif
+
 # GFN-FF
 if get_option('WITH_GFNFF')
  add_project_arguments('-DWITH_GFNFF', language: 'fortran')
@@ -294,6 +299,7 @@ config = configuration_data({
   'tblitevar': get_option('WITH_TBLITE'),
   'libpvolvar': get_option('WITH_LIBPVOL'),
   'lwoniomvar': get_option('WITH_LWONIOM'),
+  'qnsinglevar': get_option('qn_single'),
 })
 
 

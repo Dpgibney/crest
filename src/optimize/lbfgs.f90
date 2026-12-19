@@ -44,6 +44,7 @@ module lbfgs_module
   use modelhessian_module
   use optimize_utils
   use ancopt_module,only:ancopt
+  use lbfgs_build,only:qn_single
   implicit none
   private
 
@@ -580,13 +581,36 @@ contains  !> MODULE PROCEDURES START HERE
     integer :: i
     real(wp),external :: ddot
     external :: dspmv
-    call dspmv('U',qn%n3,1.0_wp,qn%hess,v,1,0.0_wp,bv,1)
-    bv = bv+qn%damp*v
+    if (qn_single) then
+      call qn_pmul_single(qn,v,bv)
+    else
+      call dspmv('U',qn%n3,1.0_wp,qn%hess,v,1,0.0_wp,bv,1)
+      bv = bv+qn%damp*v
+    end if
     do i = 1,qn%nmem
       bv = bv+(qn%rho(i)*ddot(qn%n3,qn%y(:,i),1,v,1))*qn%y(:,i) &
       &      -(ddot(qn%n3,qn%bs(:,i),1,v,1)/qn%sbs(i))*qn%bs(:,i)
     end do
   end subroutine qn_bmul
+
+!========================================================================================!
+
+  subroutine qn_pmul_single(qn,v,pv)
+!***************************************************
+!* pv = P v from the Cholesky factor, P = U^T U, in
+!* single precision (see lbfgs_build)
+!***************************************************
+    implicit none
+    type(qndata),intent(in) :: qn
+    real(wp),intent(in) :: v(qn%n3)
+    real(wp),intent(out) :: pv(qn%n3)
+    real(sp) :: vs(qn%n3)
+    external :: strmv
+    vs = real(v,sp)
+    call strmv('U','N','N',qn%n3,qn%chol,qn%n3,vs,1)
+    call strmv('U','T','N',qn%n3,qn%chol,qn%n3,vs,1)
+    pv = real(vs,wp)
+  end subroutine qn_pmul_single
 
 !========================================================================================!
 
