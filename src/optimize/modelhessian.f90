@@ -102,6 +102,33 @@ module modelhessian_module
 
   public :: modhes
 
+  !> The model Hessian of ddvopt computed by vector code with the same result bit
+  !> for bit (modelhessian_kernels.c). crest_mh_level: 0 = not available (the loops
+  !> of ddvopt are used), 1 = x86-64 baseline, 2 = AVX2, 3 = AVX-512.
+  !> crest_mh_set_level is for tests. crest_mh_build returns 0 if it has built the
+  !> Hessian.
+  interface
+    function crest_mh_level() bind(C,name="crest_mh_level") result(level)
+      use iso_c_binding,only:c_int
+      integer(c_int) :: level
+    end function crest_mh_level
+    subroutine crest_mh_set_level(level) bind(C,name="crest_mh_set_level")
+      use iso_c_binding,only:c_int
+      integer(c_int),value :: level
+    end subroutine crest_mh_set_level
+    function crest_mh_build(n,cart,hess,irow,c6at,vdwat,rav,aav,gamt,par) &
+        & bind(C,name="crest_mh_build") result(stat)
+      use iso_c_binding,only:c_int,c_double
+      integer(c_int),value :: n
+      real(c_double),intent(in) :: cart(3,*)
+      real(c_double),intent(inout) :: hess(*)
+      integer(c_int),intent(in) :: irow(*)
+      real(c_double),intent(in) :: c6at(*),vdwat(*),rav(3,3),aav(3,3),gamt(3,3),par(*)
+      integer(c_int) :: stat
+    end function crest_mh_build
+  end interface
+  public :: crest_mh_level,crest_mh_set_level
+
 contains
 !========================================================================================!
 !> subroutine modhes
@@ -130,9 +157,8 @@ contains
     real(wp),intent(out) :: hess((natoms * 3) * ((natoms * 3) + 1) / 2)
     integer,intent(in) :: at(natoms)
 
-!>  initialize
+!>  initialize (ddvopt sets every element of the Hessian)
     nhess = 3 * natoms
-    Hess = 0.0_wp
 
     select case (modh%model)
     case default  !case (p_modh_old)
@@ -195,6 +221,10 @@ contains
     real(wp),allocatable :: lrhn(:)
     real(wp) :: cmax2
     real(wp),allocatable :: lhn(:),lchb(:),lexp(:),lt(:),lbv(:,:),lsl(:,:),lsj(:,:),lsk(:,:)
+    !> for the kernels in C
+    integer,allocatable :: mhrow(:)
+    real(wp),allocatable :: mhc6(:),mhvdw(:)
+    real(wp) :: mhpar(7)
 
     Real(wp) :: Cart(3,nAtoms),rij(3),rjk(3),rkl(3), &
    &       Hess((3 * nAtoms) * (3 * nAtoms + 1) / 2),si(3),sj(3),sk(3), &
@@ -235,6 +265,37 @@ contains
     s6 = mhset%s6
     rcut = mhset%rcut
     tthr = mhset%tthr
+
+    do kr = 1,3
+      do lr = 1,3
+        gamt(kr,lr) = rkr * Exp(aAv(kr,lr) * rAv(kr,lr)**2)
+      end do
+    end do
+    CosFi_Max = Cos((35.0D0 / 180.D0) * Pi)
+    cmax2 = CosFi_Max**2
+
+    !> The same Hessian from the kernels in C, where they exist: each number by the
+    !> same operations and each element with the same contributions in the same order
+    !> as in the loops below, several times as fast (modelhessian_kernels.c).
+    if (crest_mh_level() > 0) then
+      if (minval(iANr(1:nAtoms)) >= 1 .and. maxval(iANr(1:nAtoms)) <= size(c6)) then
+        allocate (mhrow(nAtoms),mhc6(nAtoms),mhvdw(nAtoms))
+        do kAtom = 1,nAtoms
+          mhrow(kAtom) = iTabRow(iANr(kAtom))
+          mhc6(kAtom) = c6(iANr(kAtom))
+          mhvdw(kAtom) = vander(iANr(kAtom))
+        end do
+        mhpar(1) = rkf
+        mhpar(2) = rkt
+        mhpar(3) = s6
+        mhpar(4) = rcut
+        mhpar(5) = tthr
+        mhpar(6) = bohr
+        mhpar(7) = cmax2
+        if (crest_mh_build(nAtoms,Cart,Hess,mhrow,mhc6,mhvdw,rAv,aAv,gamt,mhpar) == 0) return
+        deallocate (mhrow,mhc6,mhvdw)
+      end if
+    end if
 
     !> The bending and torsion terms below only use atom pairs closer than the cutoff.
     !> Instead of testing every pair, triple and quadruple with rcutoff(), tabulate the
@@ -281,11 +342,6 @@ contains
     allocate (ioff(3 * nAtoms))
     do i = 1,3 * nAtoms
       ioff(i) = i * (i - 1) / 2
-    end do
-    do kr = 1,3
-      do lr = 1,3
-        gamt(kr,lr) = rkr * Exp(aAv(kr,lr) * rAv(kr,lr)**2)
-      end do
     end do
     Do kAtom = 1,nAtoms
       kr = iTabRow(iANr(kAtom))
@@ -520,8 +576,6 @@ contains
 !     (Only products of two B-vectors enter the Hessian, so their common sign is irrelevant.)
 !     Both bond angles are kept within 35-145 deg, away from the singular geometries.
 !     The Hessian is the same as before up to floating-point rounding.
-    CosFi_Max = Cos((35.0D0 / 180.D0) * Pi)
-    cmax2 = CosFi_Max**2
 !     For a central bond j-k, s_i depends only on iAtom and s_l only on lAtom, so most
 !     blocks of t*s s^T can be summed before they are added to the packed Hessian:
 !     (i,i), (i,j), (i,k) over lAtom; (l,l), (j,l), (k,l) over iAtom; (j,j), (k,k), (j,k)
