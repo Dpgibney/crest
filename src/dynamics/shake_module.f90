@@ -289,6 +289,7 @@ contains !> MODULE PROCEDURES START HERE
     real(wp) :: maxdev
     real(wp) :: r,dev,dist,denom
     real(wp) :: gcons,rmi,rmj
+    real(wp) :: rmass(nat) !> 1/mass
     real(wp) :: tau1,tau2
     integer :: jmaxdev,nfrz
     logical :: checkfreeze
@@ -318,6 +319,14 @@ contains !> MODULE PROCEDURES START HERE
     end do
 
 !>--- iterative SHAKE loop
+    if (.not.checkfreeze.or.nfrz > 0) then
+      !> The same sweeps as in the loop below, on plain arrays (see shake_sweeps)
+      do i = 1,nat
+        rmass(i) = 1.0_wp/mass(i)
+      end do
+      call shake_sweeps(nat,shk%ncons,shk%conslist,shk%distcons,rmass,shk%dro,shk%dr, &
+        &               shk%xyzt,shk%tolshake,shk%maxcyc,conv,icyc,maxdev)
+    else
     do
       maxdev = 0.d0
 
@@ -380,6 +389,7 @@ contains !> MODULE PROCEDURES START HERE
       if (.not.conv.and.icyc .le. shk%maxcyc) cycle
       exit
     end do
+    end if
 
     if (conv) then
 
@@ -408,6 +418,77 @@ contains !> MODULE PROCEDURES START HERE
 
     return
   end subroutine do_shake
+
+!========================================================================================!
+
+  subroutine shake_sweeps(nat,ncons,conslist,distcons,rmass,dro,dr,xyzt,tol,maxcyc,conv,icyc,maxdev)
+!**************************************************************************
+!* The sweeps of do_shake (case without a freeze list), with the arrays as
+!* explicit-shape arguments: the same operations in the same order, so the
+!* same numbers, but the compiler knows that the arrays do not overlap and
+!* needs no array descriptors inside the loops. A SHAKE call takes about 40
+!* sweeps over all constraints, in every MD step.
+!**************************************************************************
+    implicit none
+    integer,intent(in) :: nat,ncons,maxcyc
+    integer,intent(in) :: conslist(2,ncons)
+    real(wp),intent(in) :: distcons(ncons),rmass(nat),dro(3,ncons),tol
+    real(wp),intent(inout) :: dr(4,ncons),xyzt(3,nat)
+    logical,intent(inout) :: conv
+    integer,intent(inout) :: icyc
+    real(wp),intent(out) :: maxdev
+    integer :: i,iat,jat
+    real(wp) :: dist,dev,denom,gcons,rmi,rmj
+    real(wp) :: d1,d2,d3,d4,c1,c2
+
+    do
+      maxdev = 0.d0
+
+      do i = 1,ncons
+        iat = conslist(1,i)
+        jat = conslist(2,i)
+        d1 = xyzt(1,iat)-xyzt(1,jat)
+        d2 = xyzt(2,iat)-xyzt(2,jat)
+        d3 = xyzt(3,iat)-xyzt(3,jat)
+        d4 = d1**2+d2**2+d3**2
+        dr(1,i) = d1
+        dr(2,i) = d2
+        dr(3,i) = d3
+        dr(4,i) = d4
+        dist = distcons(i)
+        dev = abs(d4-dist)/dist
+        if (dev .gt. maxdev) maxdev = dev
+      end do
+
+      if (maxdev .lt. tol) conv = .true.
+
+      if (.not.conv) then
+        do i = 1,ncons
+          iat = conslist(1,i)
+          jat = conslist(2,i)
+          dist = distcons(i)
+          rmi = rmass(iat)
+          rmj = rmass(jat)
+          denom = 2.0_wp*(rmi+rmj)*(dr(1,i)*dro(1,i)+  &
+             &     dr(2,i)*dro(2,i)+ &
+             &                            dr(3,i)*dro(3,i))
+          gcons = (dist-dr(4,i))/denom
+          c1 = rmi*gcons
+          c2 = rmj*gcons
+          xyzt(1,iat) = xyzt(1,iat)+c1*dro(1,i)
+          xyzt(2,iat) = xyzt(2,iat)+c1*dro(2,i)
+          xyzt(3,iat) = xyzt(3,iat)+c1*dro(3,i)
+          xyzt(1,jat) = xyzt(1,jat)-c2*dro(1,i)
+          xyzt(2,jat) = xyzt(2,jat)-c2*dro(2,i)
+          xyzt(3,jat) = xyzt(3,jat)-c2*dro(3,i)
+        end do
+      end if
+
+      icyc = icyc+1
+      if (.not.conv.and.icyc .le. maxcyc) cycle
+      exit
+    end do
+  end subroutine shake_sweeps
 
 !========================================================================================!
   integer function shake_lin(i1,i2)
