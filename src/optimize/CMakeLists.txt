@@ -28,6 +28,7 @@ list(APPEND srcs
   "${dir}/optimize_module.f90"
   "${dir}/optimize_type.f90"
   "${dir}/optutils.f90"
+  "${dir}/trproj_kernels.c"
 )
 
 set(srcs ${srcs} PARENT_SCOPE)

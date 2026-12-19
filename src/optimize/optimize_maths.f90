@@ -22,9 +22,36 @@
 
 !> Implementation of linear algebra & co. needed for optimization routines
 module optimize_maths
-  use iso_fortran_env,only:wp => real64,sp => real32
+  use iso_fortran_env,only:wp => real64,sp => real32,int64
+  use iso_c_binding,only:c_int,c_double
   implicit none
   private
+
+  !> The projection of six vectors in one pass (trproj_kernels.c): it repeats the
+  !> arithmetic of the BLAS route of dsyprj bit for bit, for the kernels of OpenBLAS it
+  !> knows. Before it is used for a matrix size, both routes are compared on a matrix
+  !> of random numbers; the sizes and what came out are kept here.
+  interface
+    function crest_syprj6_f(n,b,ldb,a) bind(C,name='crest_syprj6_f') result(done)
+      import :: c_int,c_double
+      integer(c_int),intent(in) :: n,ldb
+      real(c_double),intent(in) :: b(ldb,*)
+      real(c_double),intent(inout) :: a(*)
+      integer(c_int) :: done
+    end function crest_syprj6_f
+    !> 1: it would take a matrix of order n, 0: never, -1: not at the moment
+    function crest_syprj6_usable_f(n) bind(C,name='crest_syprj6_usable_f') result(usable)
+      import :: c_int
+      integer(c_int),intent(in) :: n
+      integer(c_int) :: usable
+    end function crest_syprj6_usable_f
+  end interface
+  integer,parameter :: nprjsizes = 64
+  integer,parameter :: nprjmin = 48
+  integer,save :: prjsize(nprjsizes) = 0
+  logical,save :: prjsame(nprjsizes) = .false.
+  integer,save :: nprjknown = 0
+  public :: syprj6_fused
 
   public :: trproj
   interface trproj
@@ -462,6 +489,146 @@ contains !> MODULE PROCEDURES START HERE
     integer,intent(in)    :: nbdim,m,n
     real(wp),intent(in)    :: bmat(nbdim,m)
     real(wp),intent(inout) :: asym(n*(n+1)/2)
+!-----------------------------------------------------------------
+    !> six vectors (translations and rotations): one pass over the packed matrix
+    !> with the same result, where that was confirmed for this size
+    if (m == 6) then
+      if (syprj6_fused(n)) then
+        if (crest_syprj6_f(n,bmat,nbdim,asym) /= 0) return
+      end if
+    end if
+    call dsyprj_blas(nbdim,m,bmat,n,asym)
+    return
+  end subroutine dsyprj
+
+!========================================================================================!
+
+  function syprj6_fused(n) result(fused)
+!**********************************************************************
+!* Is the projection of six vectors in one pass (crest_syprj6) used for
+!* matrices of order n? It is, after it gave the result of the BLAS
+!* route bit for bit for a matrix of random numbers of that order
+!* (compared once per order and process).
+!**********************************************************************
+    implicit none
+    integer,intent(in) :: n
+    logical :: fused
+    integer :: i,k,usable
+    fused = .false.
+    !> (small matrices: nothing to gain, and too few elements for the comparison)
+    if (n < nprjmin) return
+    !$omp critical (crest_syprj6_sizes)
+    k = 0
+    do i = 1,nprjknown
+      if (prjsize(i) == n) then
+        k = i
+        exit
+      end if
+    end do
+    if (k == 0.and.nprjknown < nprjsizes) then
+      usable = crest_syprj6_usable_f(n)
+      !> (not at the moment: no entry, the question comes again)
+      if (usable >= 0) then
+        k = nprjknown+1
+        prjsize(k) = n
+        prjsame(k) = .false.
+        if (usable > 0) prjsame(k) = syprj6_same(n)
+        nprjknown = k
+      end if
+    end if
+    if (k > 0) fused = prjsame(k)
+    !$omp end critical (crest_syprj6_sizes)
+  end function syprj6_fused
+
+!========================================================================================!
+
+  function syprj6_same(n) result(same)
+!**********************************************************************
+!* Both routes of the projection for a packed matrix of order n >= 48
+!* filled with random numbers: true if the fused route did it and every
+!* element has the bits of the BLAS route.
+!* Sixteen rows hold tiny numbers, with negative zeros where two of
+!* them meet: there the sums underflow to zeros, and the result shows
+!* whether a zero keeps its sign on the way (the one thing ordinary
+!* numbers cannot show; one such element in eight tells the two
+!* conventions apart, and there are 136).
+!* (Own random numbers: the generator of the program is not touched.)
+!**********************************************************************
+    implicit none
+    integer,intent(in) :: n
+    logical :: same
+    real(wp),allocatable :: a1(:),a2(:),b(:,:)
+    integer(int64) :: seed
+    integer :: i,j,k,ij,nn,ns,rows(16)
+    logical :: tinyrow(n)
+    real(wp),parameter :: small = 1.0e-200_wp
+
+    same = .false.
+    nn = n*(n+1)/2
+    allocate (a1(nn),a2(nn),b(n,6))
+    seed = 88172645463325252_int64+int(n,int64)
+    do i = 1,nn
+      a1(i) = rnd()
+    end do
+    do k = 1,6
+      do i = 1,n
+        b(i,k) = rnd()
+      end do
+    end do
+    rows = [1,2,3,4,n/2-1,n/2,n/2+1,n/2+2,n-7,n-6,n-5,n-4,n-3,n-2,n-1,n]
+    tinyrow = .false.
+    do i = 1,16
+      if (rows(i) >= 1.and.rows(i) <= n) tinyrow(rows(i)) = .true.
+    end do
+    ns = count(tinyrow)
+    if (ns > 0) then
+      do i = 1,n
+        do j = 1,i
+          ij = i*(i-1)/2+j
+          if (tinyrow(i).and.tinyrow(j)) then
+            a1(ij) = -0.0_wp
+          else if (tinyrow(i).or.tinyrow(j)) then
+            a1(ij) = a1(ij)*small
+          end if
+        end do
+        if (tinyrow(i)) b(i,:) = b(i,:)*small
+      end do
+    end if
+    a2 = a1
+    if (crest_syprj6_f(n,b,n,a2) /= 0) then
+      call dsyprj_blas(n,6,b,n,a1)
+      same = .true.
+      do i = 1,nn
+        if (transfer(a1(i),seed) /= transfer(a2(i),seed)) then
+          same = .false.
+          exit
+        end if
+      end do
+    end if
+    deallocate (a1,a2,b)
+  contains
+    !> xorshift, numbers in [-0.5,0.5)
+    function rnd() result(r)
+      real(wp) :: r
+      seed = ieor(seed,ishft(seed,13))
+      seed = ieor(seed,ishft(seed,-7))
+      seed = ieor(seed,ishft(seed,17))
+      r = real(ishft(seed,-11),wp)*2.0_wp**(-53)-0.5_wp
+    end function rnd
+  end function syprj6_same
+
+!========================================================================================!
+
+  subroutine dsyprj_blas(nbdim,m,bmat,n,asym)
+!**********************************************************************
+!* The projection of dsyprj with BLAS calls and a full square work
+!* matrix: any number of vectors, any BLAS library.
+!*********************************************************************
+    implicit none
+!> Input/Output:
+    integer,intent(in)    :: nbdim,m,n
+    real(wp),intent(in)    :: bmat(nbdim,m)
+    real(wp),intent(inout) :: asym(n*(n+1)/2)
 !> Local:
     integer  :: i,j,ij
     real(wp),allocatable :: scrb(:,:)
@@ -502,7 +669,7 @@ contains !> MODULE PROCEDURES START HERE
 
     deallocate (scra,scrb)
     return
-  end subroutine dsyprj
+  end subroutine dsyprj_blas
 
 !========================================================================================!
 
