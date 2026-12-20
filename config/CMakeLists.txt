@@ -38,6 +38,7 @@ option(WITH_LIBPVOL "Enable support for LIBPVOL"  TRUE)
 option(WITH_LWONIOM "Enable support for lwONIOM"  TRUE)
 option(WITH_TESTS   "Enable unit tests"           TRUE)
 option(WITH_QN_SINGLE "Quasi-Newton optimizer: Hessian-vector products from the single-precision factor (results change at rounding level)" FALSE)
+option(WITH_XB_FIX "GFN-FF halogen-bond list: cutoff tested with each candidate's own A...B distance (changes results; the same cache variable configures the gfnff subproject)" FALSE)
 
 option(STATICBUILD  "Attempt to link everything statically" FALSE) 
 set(PYTHON_BINDINGS OFF CACHE BOOL "Disable python bindings for submodules that have them" FORCE)
@@ -105,6 +106,7 @@ set(tblitevar "${WITH_TBLITE}")
 set(libpvolvar "${WITH_LIBPVOL}")
 set(lwoniomvar "${WITH_LWONIOM}")
 set(qnsinglevar "${WITH_QN_SINGLE}")
+set(xbfixvar "${WITH_XB_FIX}")
 
 configure_file(
   "${PROJECT_SOURCE_DIR}/assets/template/metadata.f90"

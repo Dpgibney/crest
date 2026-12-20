@@ -79,3 +79,10 @@ option(
   value: false,
   description: 'quasi-Newton optimizer: Hessian-vector products from the single-precision factor (results change at rounding level)',
 )
+
+option(
+  'xb_fix',
+  type: 'boolean',
+  value: false,
+  description: 'GFN-FF halogen-bond list: cutoff tested with each candidate\'s own A...B distance (changes results for larger molecules with Cl/Br/I, divalent S/Se/Te or P/As/Sb; passed on to the gfnff subproject)',
+)

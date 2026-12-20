@@ -300,6 +300,7 @@ config = configuration_data({
   'libpvolvar': get_option('WITH_LIBPVOL'),
   'lwoniomvar': get_option('WITH_LWONIOM'),
   'qnsinglevar': get_option('qn_single'),
+  'xbfixvar': get_option('xb_fix'),
 })
 
 
