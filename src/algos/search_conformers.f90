@@ -156,10 +156,13 @@ subroutine crest_search_imtdgc(env,tim)
       &   env%runver .ne. 787878 ) then
         env%nmetadyn = env%nmetadyn - 2
       end if
-!>-- the cleanup 
-      call clean_V2i   
+!>-- the cleanup
+      call clean_V2i
+!>-- start the second cycle from the lowest structure so far, which
+!>   CREGEN keeps in env%ref (as CREST 2.x did via crest_best.xyz)
+      call env%ref%to(mol)
 !>-- and always do two cycles of MTDs
-      cycle mtdloop 
+      cycle mtdloop
     endif
 !=========================================================!
 !>--- Check for lowest energy
@@ -167,6 +170,8 @@ subroutine crest_search_imtdgc(env,tim)
     if (.not. lower) then
       exit mtdloop
     end if
+!>--- a lower conformer was found: seed the next MTD round from it
+    call env%ref%to(mol)
   enddo mtdloop
 !=========================================================!
 !>--- collect all ensembles from mtdloop and merge
@@ -205,6 +210,8 @@ subroutine crest_search_imtdgc(env,tim)
       call checkname_xyz(crefile,atmp,str)
       call checkname_xyz('.cre',str,btmp)
       call rename(atmp,btmp)
+!>--- restart sampling from the new lowest structure
+      call env%ref%to(mol)
       cycle MAINLOOP
     end if
   end if
@@ -223,7 +230,11 @@ subroutine crest_search_imtdgc(env,tim)
         call checkname_xyz(crefile,atmp,str)
         call checkname_xyz('.cre',str,btmp)
         call rename(atmp,btmp)
-        if (env%iterativeV2) cycle MAINLOOP
+        if (env%iterativeV2) then
+!>--- restart sampling from the new lowest structure
+          call env%ref%to(mol)
+          cycle MAINLOOP
+        end if
       end if
     end if
 

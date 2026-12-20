@@ -164,6 +164,9 @@ subroutine crest_search_entropy(env,tim)
         end if
 !>-- the cleanup
         call clean_V2i
+!>-- start the second cycle from the lowest structure so far, which
+!>   CREGEN keeps in env%ref (as CREST 2.x did via crest_best.xyz)
+        call env%ref%to(mol)
 !>-- and always do two cycles of MTDs
         cycle mtdloop
       end if
@@ -173,6 +176,8 @@ subroutine crest_search_entropy(env,tim)
       if (.not.lower) then
         exit mtdloop
       end if
+!>--- a lower conformer was found: seed the next MTD round from it
+      call env%ref%to(mol)
     end do mtdloop
 !=========================================================!
 !>--- collect all ensembles from mtdloop and merge
@@ -235,6 +240,8 @@ subroutine crest_search_entropy(env,tim)
             call elowcheck(lower,env)
             if (lower.and.env%entropic) then
               env%emtd%nbias = bref  !> IMPORTANT, reset for restart
+!>--- restart sampling from the new lowest structure
+              call env%ref%to(mol)
               cycle MAINLOOP
             end if
 
