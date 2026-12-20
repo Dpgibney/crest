@@ -205,15 +205,20 @@ subroutine crest_search_imtdgc(env,tim)
     call tim%stop(3)
     if(env%iostatus_meta .ne. 0 ) return
 
+!>--- back up the ensemble before elowcheck: when it finds a lower conformer it removes
+!>    crest_rotamers_*, and this ensemble (with that conformer) is to be collected again
+!>    after the next MTD loop
+    call checkname_xyz(crefile,atmp,str)
+    call checkname_xyz('.cre',str,btmp)
+    call rename(atmp,btmp)
     call elowcheck(lower,env)
     if (lower) then
-      call checkname_xyz(crefile,atmp,str)
-      call checkname_xyz('.cre',str,btmp)
-      call rename(atmp,btmp)
 !>--- restart sampling from the new lowest structure
       call env%ref%to(mol)
       cycle MAINLOOP
     end if
+!>--- no restart: put the ensemble back
+    call rename(btmp,atmp)
   end if
 
 !=========================================================!
@@ -225,17 +230,21 @@ subroutine crest_search_imtdgc(env,tim)
       if(env%iostatus_meta .ne. 0 ) return
 
       call confg_chk3(env)
+!>--- back up the ensemble before elowcheck (see above)
+      call checkname_xyz(crefile,atmp,str)
+      call checkname_xyz('.cre',str,btmp)
+      call rename(atmp,btmp)
       call elowcheck(lower,env)
-      if (lower) then
-        call checkname_xyz(crefile,atmp,str)
-        call checkname_xyz('.cre',str,btmp)
-        call rename(atmp,btmp)
-        if (env%iterativeV2) then
+      if (lower.and.env%iterativeV2) then
 !>--- restart sampling from the new lowest structure
-          call env%ref%to(mol)
-          cycle MAINLOOP
-        end if
+        call env%ref%to(mol)
+        cycle MAINLOOP
       end if
+!>--- no restart: put the ensemble back. After a lower conformer elowcheck has
+!>    removed crest_rotamers_*, so it becomes the first file of the series again
+!>    (the final optimization takes the last file of a gapless series)
+      if (lower) call checkname_xyz(crefile,atmp,str)
+      call rename(btmp,atmp)
     end if
 
 !==========================================================!

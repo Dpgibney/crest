@@ -1083,7 +1083,10 @@ subroutine collectcre(env)
   !---- get the crename
   call checkname_xyz(crefile,crename,btmp)
 
-  do i = 1,env%Maxrestart
+  !---- one MTD loop saves at most env%Maxrestart files; after a main-loop
+  !     restart the ensemble that triggered it comes first (.cre_0), so
+  !     allow one more (the loop ends at the first missing file anyway)
+  do i = 1,env%Maxrestart+1
     call checkname_xyz('.cre',atmp,btmp)
     inquire (file=atmp,exist=ex)
     if (.not.ex) exit
