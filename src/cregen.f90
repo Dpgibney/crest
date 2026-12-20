@@ -583,7 +583,7 @@ subroutine cregen_filldata2(simpleset,ewin)
   use crest_data
   implicit none
   integer,intent(in) :: simpleset
-  real(wp),intent(out) :: ewin
+  real(wp),intent(inout) :: ewin  !> only changed for simpleset 6 and 12
   if (any(simpleset == (/6,12/))) then
     ewin = huge(ewin)
   end if

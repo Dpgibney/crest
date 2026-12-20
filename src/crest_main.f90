@@ -30,11 +30,10 @@ program CREST
   type(systemdata) :: env  !> MAIN STORAGE OF SYSTEM DATA
   type(timer)   :: tim     !> timer object
 
-  integer :: i,j,l,args,io
+  integer :: i,j,args,io
   character(len=:),allocatable :: arg(:)
   character(len=:),allocatable :: infile
   character(len=512) :: thisdir
-  character(len=1024) :: cmd
   real(wp) :: dumfloat,dumfloat2,d3,d4,d5,d6,d7,d8
   logical :: ex,ex1,ex2
 
@@ -59,8 +58,8 @@ program CREST
 !=========================================================================================!
 !> set defaults and pars flags
   args = iargc()
-  l = len_trim(cmd)
-  allocate (arg(args),source=repeat(' ',l))
+  !> fixed length: this used len_trim of a variable that was never set
+  allocate (arg(args),source=repeat(' ',1024))
   do i = 1,args
     call getarg(i,arg(i))
   end do
